@@ -1,0 +1,5 @@
+{
+  "domains": {
+    "interior_dining": {"bundle": "../mySPiKE/data/interior_dining_v4b/train/20261206-074617_spike/export"}
+  }
+}

@@ -11,23 +11,26 @@ mySPiKE-serving/
 │   ├── bundle.py        serving bundle: read and check (design ch. 3)
 │   ├── spec.py          a domain's spec: read and check against its bundle (design ch. 5)
 │   ├── rules.py         rule kinds: item attributes, which items a rule matches, degrees (design 4.2, 4.3)
-│   └── recommender.py   the harness: scores, purchased items left out, the rules, top n, self-check (design ch. 4)
+│   ├── recommender.py   the harness: scores, purchased items left out, the rules, top n, self-check (design ch. 4)
+│   └── config.py        the server's settings: which domains it serves, loading them (design 6.5)
+├── mcp_server.py        the MCP server over stdio: tools recommend, list_domains (design ch. 6)
 ├── recommend.py         check a bundle / show a user's recommendations from the command line
 ├── check_spec.py        check a spec against a bundle, before restarting the server
+├── configs/serve.json   the domains the server serves: name -> bundle folder (+ spec)
 ├── specs/               one spec per domain (_example.json: the request form's example rules on interior dining)
 ├── tests/               pytest (fake_bundle.py: a tiny bundle for the tests)
 └── docs/                design documents (PDF)
 ```
 
-MCP 서버(`mcp_server.py`, `configs/serve.json`)는 Step 8-6에서 더한다 (설계서 7.2절).
-
 ## 환경
 
-Python 3.10 이상, `numpy` (`requirements.txt`). GPU와 torch는 필요 없다 (계산은 내적과 정렬뿐).
+Python 3.10 이상, `numpy`, `mcp` (공식 MCP Python SDK 2.x), `pytest` (`requirements.txt`). GPU와 torch는 필요 없다 (계산은 내적과 정렬뿐). 저장소 안의 `.venv`에 설치한다 (Git에는 올리지 않음).
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && .venv/bin/python -m pytest
 ```
+
+아래 명령의 `python`은 `.venv/bin/python`이다.
 
 ## 서빙 묶음
 
@@ -44,12 +47,40 @@ python recommend.py ../mySPiKE/data/<domain>/train/<YYYYMMDD-HHMMSS>_spike/expor
 # 한 사용자의 추천 (데이터셋에 있는 사용자 ID)
 python recommend.py <묶음 폴더> <user_id> [--spec specs/<domain>.json] [-n N] [--json]
 #   --spec 없이: 규칙 없이 점수 순서, 산 상품은 뺌. --spec: 명세의 규칙을 적용 (설계서 4장), N의 기본값은 명세의 list_length
-#   -n: 1 ~ 100. --json: MCP 도구가 돌려줄 모양 (설계서 6.2절). 상품마다 규칙 뒤 점수, 모델 점수, 적용된 규칙
+#   -n: 1 ~ 100. --json: MCP 도구 recommend의 응답에서 domain만 뺀 모양 (설계서 6.2절). 상품마다 규칙 뒤 점수, 모델 점수, 적용된 규칙
 #   종료 코드: 0 완료 / 2 요청·명세 오류 (데이터에 없는 사용자, 범위 밖 n, 명세의 틀린 곳) / 3 묶음 오류 (확인 실패)
 
 # 명세만 검사 (명세를 고친 뒤, 서버를 다시 켜기 전에)
 python check_spec.py specs/<domain>.json --bundle <묶음 폴더>
 #   틀린 곳을 모두 규칙 번호·키와 함께 보여 준다. 종료 코드: 0 통과 / 2 명세 오류 / 3 묶음 오류
+```
+
+## MCP 서버
+
+로컬 서버(stdio)다. MCP 클라이언트(Claude Code 같은 프로그램)가 이 프로그램을 실행하고, 표준 입출력으로 주고받는다. 기록은 표준 오류(stderr)로만 낸다.
+
+```bash
+python mcp_server.py [--config configs/serve.json]
+#   켤 때 도메인마다 묶음 확인(자체 점검 포함)과 명세 검사를 한다. 못 올린 도메인은 이유를 기록하고 나머지만 올린다
+#   종료 코드 (켜지 못할 때): 2 설정 파일 오류 / 3 올린 도메인이 없음
+```
+
+| 도구 | 입력 | 돌려주는 것 |
+|---|---|---|
+| `recommend` | `domain`, `user_id`, `n` (선택, 1 ~ 100, 기본은 명세의 `list_length`) | 추천 목록 (설계서 6.2절 모양). 오류: 모르는 도메인, 데이터에 없는 사용자, 범위 밖 n |
+| `list_domains` | 없음 | 올라와 있는 도메인과 데이터, 모델, 명세 버전, 사용자·상품 수, 기본 목록 길이 |
+
+- 응답은 구조화된 결과다. 도구마다 출력 형식(스키마)을 알리고, 같은 내용을 JSON 글자로도 보낸다.
+- 명세를 보여 주거나 바꾸는 도구는 없다. 명세나 묶음을 바꾸면 서버를 다시 켠다.
+
+**설정 (`configs/serve.json`)**: 도메인 이름 → 서빙 묶음 폴더(`bundle`)와 명세(`spec`, 선택). 도메인 이름은 클라이언트가 부르는 이름이고 데이터 버전과 떼어 둔다 (데이터 이름에서 버전을 뺀 것, 예: `interior_dining`). 명세를 빼면 규칙 없이 모델 점수 순서이고 산 상품만 뺀다. 상대 경로는 이 저장소 폴더에서 시작한다.
+
+**Claude Code에 등록 (이 컴퓨터에만)**: Windows의 Claude Code에서 WSL 안의 서버를 실행하는 예.
+
+```bash
+claude mcp add --scope local myspike-serving -- wsl.exe -d Ubuntu -- \
+    /home/<user>/Github_Projects/mySPiKE-serving/.venv/bin/python /home/<user>/Github_Projects/mySPiKE-serving/mcp_server.py
+claude mcp get myspike-serving      # Status: Connected. 지우기: claude mcp remove myspike-serving -s local
 ```
 
 ## 명세 (`specs/`)

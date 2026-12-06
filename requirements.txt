@@ -1,7 +1,10 @@
 # Packages (Python 3.10+).
 #
-# serving/, recommend.py:
+# serving/, recommend.py, check_spec.py:
 numpy>=2
+#
+# mcp_server.py (the official MCP Python SDK):
+mcp>=2.3,<3
 #
 # Tests:
 pytest>=8
