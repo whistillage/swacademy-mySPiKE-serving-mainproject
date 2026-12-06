@@ -1,0 +1,7 @@
+# Packages (Python 3.10+).
+#
+# serving/, recommend.py:
+numpy>=2
+#
+# Tests:
+pytest>=8
