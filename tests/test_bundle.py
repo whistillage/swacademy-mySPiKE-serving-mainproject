@@ -17,7 +17,8 @@ def test_load(tmp_path):
     assert b.user_rows == {"U0": 0, "U1": 1, "U2": 2, "U3": 3}
     assert [p.tolist() for p in b.purchases] == PURCHASES                                # an empty line: no purchases
     assert b.kg == KG and b.auxs == {a: (name, t) for a, name, t in AUXS}
-    assert b.relations == {"in_category": ("item", "aux"), "by_brand": ("item", "aux"), "pairs_with": ("aux", "aux")}
+    assert b.relations == {"in_category": ("item", "aux"), "by_brand": ("item", "aux"), "pairs_with": ("aux", "aux"),
+                           "has_style": ("item", "aux")}
     assert [(s.user_id, s.rank, s.item_row, s.score) for s in b.samples] == \
         [("U0", 1, 1, 2.0), ("U0", 2, 2, 2.0), ("U3", 1, 0, 1.5), ("U3", 2, 2, 1.25)]
 

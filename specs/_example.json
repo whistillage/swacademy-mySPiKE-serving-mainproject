@@ -1,0 +1,14 @@
+{
+  "version": "1",
+  "source": "예시: 추천 후처리 요구사항 요청서의 작성 예시를 interior dining 관계에 맞춘 것 (도메인팀 회신 아님)",
+  "list_length": 10,
+  "exclude_purchased": true,
+  "levels": {"weak": 0.1, "strong": 0.5, "very_strong": 1.2},
+  "rules": [
+    {"name": "산 카테고리 빼기", "relation": "in_category", "compare_to": "purchased", "action": "exclude"},
+    {"name": "카테고리당 3개까지", "relation": "in_category", "compare_to": "list", "action": "limit", "max": 3},
+    {"name": "Lenox 앞으로", "relation": "by_brand", "compare_to": "fixed", "values": ["Lenox"], "action": "front"},
+    {"name": "산 색이면 조금 올리기", "relation": "has_color", "compare_to": "purchased", "action": "boost",
+     "level": "weak"}
+  ]
+}

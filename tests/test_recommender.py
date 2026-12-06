@@ -6,8 +6,9 @@ import numpy as np
 import pytest
 
 import recommend
-from fake_bundle import ITEM_IDS, ITEMS, RANKINGS, USERS, write_bundle
+from fake_bundle import ITEM_IDS, ITEMS, RANKINGS, SPREAD, USERS, write_bundle
 from serving.recommender import Recommender, RequestError
+from serving.spec import EMPTY
 
 
 @pytest.fixture
@@ -21,13 +22,16 @@ def test_scores_are_float64_dots_of_the_float32_vectors(rec):
 
 
 def test_ranking_leaves_bought_items_out_and_breaks_ties_by_row(rec):
-    assert [rec.ranking(u)[0].tolist() for u in range(len(USERS))] == RANKINGS
-    assert rec.ranking(0, exclude_purchased=False)[0].tolist() == [0, 1, 2, 4, 5, 3]
+    assert [[i for i, *_ in rec.rank(u, EMPTY, 10)] for u in range(len(USERS))] == RANKINGS
+
+
+def test_score_spread(rec):
+    assert rec.spread == SPREAD
 
 
 def test_recommend(rec):
     assert rec.recommend("U0", 3) == {
-        "dataset": "toy_v1", "model_version": "20261206-000000_spike", "user_id": "U0",
+        "dataset": "toy_v1", "model_version": "20261206-000000_spike", "spec_version": "none", "user_id": "U0",
         "items": [{"rank": 1, "item_id": "0I1", "name": "Item 1", "score": 2.0, "model_score": 2.0, "applied": []},
                   {"rank": 2, "item_id": "0I2", "name": "Item 2", "score": 2.0, "model_score": 2.0, "applied": []},
                   {"rank": 3, "item_id": "0I4", "name": "Item 4", "score": 1.0, "model_score": 1.0, "applied": []}]}

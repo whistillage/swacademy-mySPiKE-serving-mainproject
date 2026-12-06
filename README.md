@@ -9,13 +9,17 @@ SPiKE 기반 다중 도메인 추천 시스템 (서빙 파트). 학습된 벡터
 mySPiKE-serving/
 ├── serving/
 │   ├── bundle.py        serving bundle: read and check (design ch. 3)
-│   └── recommender.py   the harness: scores, purchased items left out, top n, self-check (design ch. 4)
+│   ├── spec.py          a domain's spec: read and check against its bundle (design ch. 5)
+│   ├── rules.py         rule kinds: item attributes, which items a rule matches, degrees (design 4.2, 4.3)
+│   └── recommender.py   the harness: scores, purchased items left out, the rules, top n, self-check (design ch. 4)
 ├── recommend.py         check a bundle / show a user's recommendations from the command line
+├── check_spec.py        check a spec against a bundle, before restarting the server
+├── specs/               one spec per domain (_example.json: the request form's example rules on interior dining)
 ├── tests/               pytest (fake_bundle.py: a tiny bundle for the tests)
 └── docs/                design documents (PDF)
 ```
 
-명세(`spec.py`, `rules.py`, `check_spec.py`, `specs/`)는 Step 8-5, MCP 서버(`mcp_server.py`, `configs/serve.json`)는 8-6에서 더한다 (설계서 7.2절).
+MCP 서버(`mcp_server.py`, `configs/serve.json`)는 Step 8-6에서 더한다 (설계서 7.2절).
 
 ## 환경
 
@@ -33,14 +37,35 @@ mySPiKE의 `tools/export_embeddings.py`가 학습 하나에서 만드는 `<학�
 
 ```bash
 # 묶음 확인: 파일 해시, 행 수, 구매·지식 그래프의 ID, 자체 점검 (sample_scores.csv의 상위 상품과 점수를 다시 계산해 같은지)
-python recommend.py ../mySPiKE/data/<domain>/train/<YYYYMMDD-HHMMSS>_spike/export
+python recommend.py ../mySPiKE/data/<domain>/train/<YYYYMMDD-HHMMSS>_spike/export [--spec specs/<domain>.json]
 #   통과하면 담긴 것(데이터, 모델, 사용자·상품 수)을 보여 준다. 묶음을 읽을 때마다 같은 확인을 한다
+#   점수 폭과 정도(weak, strong, very_strong)가 점수를 얼마나 바꾸는지도 보여 준다. --spec을 주면 명세도 검사하고 규칙을 보여 준다
 
-# 한 사용자의 추천 (데이터셋에 있는 사용자 ID. 지금은 규칙 없이 점수 순서, 산 상품은 뺌)
-python recommend.py <묶음 폴더> <user_id> [-n 10] [--json]
-#   -n: 1 ~ 100. --json: MCP 도구가 돌려줄 모양 (설계서 6.2절)
-#   종료 코드: 0 완료 / 2 요청 오류 (데이터에 없는 사용자, 범위 밖 n) / 3 묶음 오류 (확인 실패)
+# 한 사용자의 추천 (데이터셋에 있는 사용자 ID)
+python recommend.py <묶음 폴더> <user_id> [--spec specs/<domain>.json] [-n N] [--json]
+#   --spec 없이: 규칙 없이 점수 순서, 산 상품은 뺌. --spec: 명세의 규칙을 적용 (설계서 4장), N의 기본값은 명세의 list_length
+#   -n: 1 ~ 100. --json: MCP 도구가 돌려줄 모양 (설계서 6.2절). 상품마다 규칙 뒤 점수, 모델 점수, 적용된 규칙
+#   종료 코드: 0 완료 / 2 요청·명세 오류 (데이터에 없는 사용자, 범위 밖 n, 명세의 틀린 곳) / 3 묶음 오류 (확인 실패)
+
+# 명세만 검사 (명세를 고친 뒤, 서버를 다시 켜기 전에)
+python check_spec.py specs/<domain>.json --bundle <묶음 폴더>
+#   틀린 곳을 모두 규칙 번호·키와 함께 보여 준다. 종료 코드: 0 통과 / 2 명세 오류 / 3 묶음 오류
 ```
+
+## 명세 (`specs/`)
+
+도메인마다 JSON 파일 하나다. 형식, 키의 뜻, 요청서 엑셀 양식과의 대응은 설계서 5장에 있다. `specs/_example.json`은 요청서의 작성 예시를 interior dining의 관계에 맞춘 예시이고, 도메인팀의 회신이 아니다.
+
+| 동작 (`action`) | 비교 대상 (`compare_to`) | 추가 키 |
+|---|---|---|
+| `exclude` 빼기, `keep` 남기기, `front` 맨 앞으로 | `purchased` 산 상품, `fixed` 정해진 값 | `fixed`면 `values` |
+| `boost` 점수 올리기, `penalize` 내리기 | `purchased`, `fixed` | `level`: `weak` / `strong` / `very_strong` |
+| `limit` 개수 제한 | `list` 목록 안의 다른 상품 | `max` |
+
+- 모든 규칙에 `if_missing`: 값이 없는 상품을 둘지(`skip`, 기본) 뺄지(`exclude`).
+- 정도의 배수는 명세의 `levels`로 정한다 (선택). 올리거나 내리는 양 = 배수 × 그 도메인의 점수 폭이다. 적지 않은 정도는 기본값(`weak` 0.1, `strong` 0.5, `very_strong` 1.2)을 쓰고, `weak` < `strong` < `very_strong`이어야 한다. 바꾼 뒤에는 `check_spec.py`로 검사하고 서버를 다시 켠다. `recommend.py <묶음 폴더> --spec ...`이 각 정도가 점수를 얼마나 올리는지 보여 준다.
+- 남기기(`keep`)이고 `purchased`인데 사용자가 산 상품에 그 관계의 값이 하나도 없으면, 그 사용자에게는 그 규칙을 적용하지 않는다 (`if_missing`도 적용하지 않음).
+- `viewing`(지금 보고 있는 상품), `linked`(이어진 값)는 요구사항 응답을 보고 8-7에서 더한다.
 
 ## 문서 (`docs/`)
 

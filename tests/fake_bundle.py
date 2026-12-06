@@ -7,6 +7,18 @@
     U1    (0, 1)      0, 1, 1, 3, 2, 0.5             3 4     1 2 5 0
     U2    (1, 1)      3, 3, 3, 3, 3, 1               -       0 1 2 3 4 5    (an empty purchases.txt line)
     U3    (.5, .25)   1.5, 1.25, 1.25, .75, 1, .375  1       0 2 4 3 5
+
+Item attributes (kg.csv), for the rules:
+
+    item  in_category   by_brand  has_style
+    0I0   A             -         Modern
+    0I1   A             -         Modern_2 (also named "Modern")
+    0I2   B             -         -
+    0I3   B             -         -
+    0I4   -             X         -
+    0I5   A, B          -         -
+    category:C is in auxs.csv but no item has it; category:A pairs_with category:B (aux -> aux).
+Score spread (rank 1 - last rank, at most 20): U0 2, U1 1, U2 2, U3 1.125 -> median 1.5625.
 """
 
 import csv
@@ -23,13 +35,18 @@ ITEM_IDS = ["0I0", "0I1", "0I2", "0I3", "0I4", "0I5"]          # a leading zero,
 ITEM_NAMES = ["Item 0, red", "Item 1", "Item 2", "Item 3", "Item 4", "Item 5"]
 PURCHASES = [[0], [3, 4], [], [1]]
 RANKINGS = [[1, 2, 4, 5, 3], [1, 2, 5, 0], [0, 1, 2, 3, 4, 5], [0, 2, 4, 3, 5]]
-AUXS = [("category:A", "A", "category"), ("category:B", "B", "category"), ("brand:X", "X", "brand")]
+AUXS = [("category:A", "A", "category"), ("category:B", "B", "category"), ("brand:X", "X", "brand"),
+        ("category:C", "C", "category"), ("style:Modern", "Modern", "style"), ("style:Modern_2", "Modern", "style")]
 RELATIONS = [("in_category", "item", "aux", "{head} is in {tails}", "{tail} holds {head}"),
              ("by_brand", "item", "aux", "{head} is made by {tails}", "{tail} makes {head}"),
-             ("pairs_with", "aux", "aux", "{head} pairs with {tails}", "{tail} pairs with {head}")]
+             ("pairs_with", "aux", "aux", "{head} pairs with {tails}", "{tail} pairs with {head}"),
+             ("has_style", "item", "aux", "{head} is in {tails} style", "{tail} is the style of {head}")]
 KG = [("item", "0I0", "in_category", "aux", "category:A"), ("item", "0I1", "in_category", "aux", "category:A"),
       ("item", "0I2", "in_category", "aux", "category:B"), ("item", "0I3", "in_category", "aux", "category:B"),
-      ("item", "0I4", "by_brand", "aux", "brand:X"), ("aux", "category:A", "pairs_with", "aux", "category:B")]
+      ("item", "0I4", "by_brand", "aux", "brand:X"), ("aux", "category:A", "pairs_with", "aux", "category:B"),
+      ("item", "0I5", "in_category", "aux", "category:A"), ("item", "0I5", "in_category", "aux", "category:B"),
+      ("item", "0I0", "has_style", "aux", "style:Modern"), ("item", "0I1", "has_style", "aux", "style:Modern_2")]
+SPREAD = 1.5625
 SAMPLE_USERS, SAMPLE_TOP = (0, 3), 2
 FILES = ("user_emb.f32", "item_emb.f32", "user_ids.txt", "item_ids.txt", "sample_scores.csv", "purchases.txt",
          "items.csv", "kg.csv", "auxs.csv", "relations.csv")
