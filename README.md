@@ -1,19 +1,19 @@
 # mySPiKE-serving
 
 SPiKE 기반 다중 도메인 추천 시스템 (서빙 파트). 학습된 벡터로 추천 목록을 만들고, 도메인별 후처리 명세를 적용해 MCP로 제공한다.
-모델 학습과 서빙 묶음 만들기는 알고리즘 파트 저장소 [swacademy-mySPiKE-mainproject](https://github.com/whistillage/swacademy-mySPiKE-mainproject)에서 한다. 설계는 「SPiKE 추천 서빙 설계서」(`docs/`)를 따른다.
+모델 학습과 서빙 묶음 만들기는 알고리즘 파트 저장소 [swacademy-mySPiKE-mainproject](https://github.com/whistillage/swacademy-mySPiKE-mainproject)에서 한다. 설계는 `docs/`의 설계서들을 따른다 (아래 「문서」).
 
 ## 구조
 
 ```
 mySPiKE-serving/
 ├── serving/
-│   ├── bundle.py        serving bundle: read and check (design ch. 3)
-│   ├── spec.py          a domain's spec: read and check against its bundle (design ch. 5)
-│   ├── rules.py         rule kinds: item attributes, which items a rule matches, degrees (design 4.2, 4.3)
-│   ├── recommender.py   the harness: scores, purchased items left out, the rules, top n, self-check (design ch. 4)
-│   └── config.py        the server's settings: which domains it serves, loading them (design 6.5)
-├── mcp_server.py        the MCP server over stdio: tools recommend, list_domains (design ch. 6)
+│   ├── bundle.py        serving bundle: read and check (harness design ch. 2)
+│   ├── spec.py          a domain's spec: read and check against its bundle (harness design ch. 6)
+│   ├── rules.py         rule kinds: item attributes, which items a rule matches, degrees (harness design ch. 4)
+│   ├── recommender.py   the harness: scores, purchased items left out, the rules, top n, self-check (harness design ch. 3, 4)
+│   └── config.py        the server's settings: which domains it serves, loading them (MCP design 2.1)
+├── mcp_server.py        the MCP server over stdio: tools recommend, list_domains (MCP design)
 ├── recommend.py         check a bundle / show a user's recommendations from the command line
 ├── check_spec.py        check a spec against a bundle, before restarting the server
 ├── configs/serve.json   the domains the server serves: name -> bundle folder (+ spec)
@@ -34,7 +34,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && .venv/bin/
 
 ## 서빙 묶음
 
-mySPiKE의 `tools/export_embeddings.py`가 학습 하나에서 만드는 `<학습 폴더>/export/` 폴더다 (`formatVersion` 2). 벡터, ID, 사용자별 산 상품, 데이터 명세서 형식의 속성 파일, 확인용 `sample_scores.csv`, 이들의 해시를 적은 `manifest.json`이 들어 있다 (설계서 3.1절). 두 저장소는 `~/Github_Projects/` 아래에 나란히 둔다고 본다.
+mySPiKE의 `tools/export_embeddings.py`가 학습 하나에서 만드는 `<학습 폴더>/export/` 폴더다 (`formatVersion` 2). 벡터, ID, 사용자별 산 상품, 데이터 명세서 형식의 속성 파일, 확인용 `sample_scores.csv`, 이들의 해시를 적은 `manifest.json`이 들어 있다 (하네스 설계서 2.1절). 두 저장소는 `~/Github_Projects/` 아래에 나란히 둔다고 본다.
 
 ## 사용
 
@@ -46,8 +46,8 @@ python recommend.py ../mySPiKE/data/<domain>/train/<YYYYMMDD-HHMMSS>_spike/expor
 
 # 한 사용자의 추천 (데이터셋에 있는 사용자 ID)
 python recommend.py <묶음 폴더> <user_id> [--spec specs/<domain>.json] [-n N] [--json]
-#   --spec 없이: 규칙 없이 점수 순서, 산 상품은 뺌. --spec: 명세의 규칙을 적용 (설계서 4장), N의 기본값은 명세의 list_length
-#   -n: 1 ~ 100. --json: MCP 도구 recommend의 응답에서 domain만 뺀 모양 (설계서 6.2절). 상품마다 규칙 뒤 점수, 모델 점수, 적용된 규칙
+#   --spec 없이: 규칙 없이 점수 순서, 산 상품은 뺌. --spec: 명세의 규칙을 적용 (하네스 설계서 4장), N의 기본값은 명세의 list_length
+#   -n: 1 ~ 100. --json: MCP 도구 recommend의 응답에서 domain만 뺀 모양 (MCP 서버 설계서 3.3절). 상품마다 규칙 뒤 점수, 모델 점수, 적용된 규칙
 #   종료 코드: 0 완료 / 2 요청·명세 오류 (데이터에 없는 사용자, 범위 밖 n, 명세의 틀린 곳) / 3 묶음 오류 (확인 실패)
 
 # 명세만 검사 (명세를 고친 뒤, 서버를 다시 켜기 전에)
@@ -67,7 +67,7 @@ python mcp_server.py [--config configs/serve.json]
 
 | 도구 | 입력 | 돌려주는 것 |
 |---|---|---|
-| `recommend` | `domain`, `user_id`, `n` (선택, 1 ~ 100, 기본은 명세의 `list_length`) | 추천 목록 (설계서 6.2절 모양). 오류: 모르는 도메인, 데이터에 없는 사용자, 범위 밖 n |
+| `recommend` | `domain`, `user_id`, `n` (선택, 1 ~ 100, 기본은 명세의 `list_length`) | 추천 목록 (MCP 서버 설계서 3.3절 모양). 오류: 모르는 도메인, 데이터에 없는 사용자, 범위 밖 n |
 | `list_domains` | 없음 | 올라와 있는 도메인과 데이터, 모델, 명세 버전, 사용자·상품 수, 기본 목록 길이 |
 
 - 응답은 구조화된 결과다. 도구마다 출력 형식(스키마)을 알리고, 같은 내용을 JSON 글자로도 보낸다.
@@ -85,7 +85,7 @@ claude mcp get myspike-serving      # Status: Connected. 지우기: claude mcp r
 
 ## 명세 (`specs/`)
 
-도메인마다 JSON 파일 하나다. 형식, 키의 뜻, 요청서 엑셀 양식과의 대응은 설계서 5장에 있다. `specs/_example.json`은 요청서의 작성 예시를 interior dining의 관계에 맞춘 예시이고, 도메인팀의 회신이 아니다.
+도메인마다 JSON 파일 하나다. 형식, 키의 뜻, 요청서 엑셀 양식과의 대응은 하네스 설계서 6장에 있다. `specs/_example.json`은 요청서의 작성 예시를 interior dining의 관계에 맞춘 예시이고, 도메인팀의 회신이 아니다.
 
 | 동작 (`action`) | 비교 대상 (`compare_to`) | 추가 키 |
 |---|---|---|
@@ -102,4 +102,7 @@ claude mcp get myspike-serving      # Status: Connected. 지우기: claude mcp r
 
 | 문서 | 내용 |
 |---|---|
-| SPiKE_추천_서빙_설계서 | Step 8 설계: 서빙 묶음, 추천 계산과 규칙, 명세 형식, MCP 서버, 구현 스텝 |
+| SPiKE_추천_서빙_설계서 | Step 8 전체 설계: 층 구성(서빙 묶음, 하네스, MCP 서버, 에이전트), 저장소, 요청 흐름, 도메인별 현황, 단계 계획 |
+| SPiKE_하네스_설계서 | 서빙 묶음, 추천 계산(요청 입력, 기준 점수, 점수 함수), 규칙, 규칙 전용 속성, 명세와 도메인 명세 초안, 테스트 |
+| SPiKE_MCP_서버_설계서 | 서버 설정, 도구(`recommend`, `list_domains`, 8-7에서 `score_items`)의 입력과 응답, 오류, 연결과 Claude Code 등록 |
+| SPiKE_추천_에이전트_A2A_설계서 | (논의 단계) 추천 에이전트의 필수 기능, HITL 명세 변경, 추천 이유와 SPiKE의 설명 가능성 |
