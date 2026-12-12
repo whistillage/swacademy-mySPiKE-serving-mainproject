@@ -101,6 +101,31 @@ def test_rule_options(attrs):
         "in_category, linked, boost; link pairs_with from viewing pair forward, scale share_larger",
         "has_color, linked, keep; link shade_of from fixed family", "in_category, fixed, exclude; except purchased",
         "has_color, list, limit; fill 2, except_ratio 0.9"]
+    assert s.inputs == []
+
+
+def test_request_options(attrs):
+    """input and map (⑥, ⑤ from request, except request), query_scale and skip_items (6.2, 8-7-3)."""
+    s = check(spec(
+        {"name": "요청 색", "relation": "has_color", "compare_to": "request", "action": "boost", "level": "weak",
+         "input": "tone", "map": {"warm": ["Cherry", "color:Walnut"], "plain": []}, "query_scale": 2,
+         "skip_items": {"relation": "in_category", "values": ["B"]}},
+        {"name": "요청 짝", "relation": "in_category", "compare_to": "linked", "action": "front", "input": "room",
+         "link": {"relation": "pairs_with", "from": "request", "mode": "pair"}},
+        {"name": "A 빼기", "relation": "in_category", "compare_to": "fixed", "action": "exclude", "values": ["A"],
+         "except": ["purchased", "request"], "input": "room"}), attrs)
+    color, pair, out = s.rules
+    assert color.input == "tone" and color.query_scale == 2.0
+    assert color.mapping == {"warm": tuple(sorted([attrs.aux_index["color:Cherry"], attrs.aux_index["color:Walnut"]])),
+                             "plain": ()}
+    assert color.skip == ("in_category", (attrs.aux_index["category:B"],))
+    assert (pair.input, pair.mapping, pair.link.source) == ("room", None, "request")
+    assert (out.excepts, out.input) == (("purchased", "request"), "room")
+    assert s.inputs == ["tone", "room"]
+    assert [r.summary() for r in s.rules] == [
+        "has_color, request, boost; input tone (map 2), query_scale 2, skip_items in_category 1",
+        "in_category, linked, front; link pairs_with from request pair, input room",
+        "in_category, fixed, exclude; except purchased, request, input room"]
 
 
 BAD = [
@@ -136,7 +161,7 @@ BAD = [
     (spec(r0(relation="color")), "relation: 이 도메인의 상품 속성 관계가 아닙니다 ('color'). "
                                  "쓸 수 있는 것: in_category, by_brand, has_style, has_color"),
     (spec(r0(relation="pairs_with")), "relation: 이 도메인의 상품 속성 관계가 아닙니다 ('pairs_with')"),   # aux -> aux
-    (spec(r0(compare_to="similar")), "compare_to: purchased, list, viewing, fixed, linked 중 하나"),
+    (spec(r0(compare_to="similar")), "compare_to: purchased, list, viewing, fixed, linked, request 중 하나"),
     # link (⑤)
     (spec(r0(compare_to="linked")), "link: 빠진 키입니다 (compare_to linked, action exclude에 필요)"),
     (spec(r0(link=LINK)), "link: 이 규칙(compare_to purchased, action exclude)에는 쓰지 않는 키입니다"),
@@ -146,7 +171,8 @@ BAD = [
     (spec(linked(link={**LINK, "relation": "in_category"})),
      "link.relation: 이 도메인의 값→값 관계가 아닙니다 ('in_category'). 쓸 수 있는 것: pairs_with, shade_of"),
     (spec(linked(link={**LINK, "from": "list"})), "link.from: purchased, viewing, fixed, request 중 하나여야 합니다 ('list')"),
-    (spec(linked(link={**LINK, "from": "request"})), "link.from: request는 아직 지원하지 않습니다"),
+    (spec(linked(link={**LINK, "from": "request"})),
+     "input: 빠진 키입니다 (compare_to linked, link.from request에 필요)"),
     (spec(linked(link={**LINK, "mode": "chain"})), "link.mode: pair, family 중 하나여야 합니다 ('chain')"),
     (spec(linked(link={**LINK, "direction": "back"})), "link.direction: both, forward 중 하나여야 합니다 ('back')"),
     (spec(linked(link={**LINK, "mode": "family", "direction": "both"})),
@@ -163,7 +189,7 @@ BAD = [
     (spec(fixed(**{"except": []})), "except: purchased, request 중에서 고른 목록"),
     (spec(fixed(**{"except": ["viewing"]})), "except: purchased, request 중에서 고른 목록"),
     (spec(fixed(**{"except": ["purchased", "purchased"]})), "except: purchased, request 중에서 고른 목록"),
-    (spec(fixed(**{"except": ["request"]})), "except: request는 아직 지원하지 않습니다"),
+    (spec(fixed(**{"except": ["request"]})), "input: 빠진 키입니다 (compare_to fixed, except request에 필요)"),
     (spec(r0(fill=1)), "fill: 이 규칙(compare_to purchased, action exclude)에는 쓰지 않는 키입니다"),
     (spec(limit(fill=0)), "fill: 1 이상의 정수여야 합니다 (0)"),
     (spec(limit(fill=True)), "fill: 1 이상의 정수"),
@@ -172,6 +198,33 @@ BAD = [
     (spec(limit(except_ratio=0)), "except_ratio: 0보다 크고 1보다 작은 수"),
     (spec(limit(except_ratio=True)), "except_ratio: 0보다 크고 1보다 작은 수"),
     (spec(limit(except_ratio="0.9")), "except_ratio: 0보다 크고 1보다 작은 수"),
+    # input, map (⑥), query_scale, skip_items
+    (spec(r0(compare_to="request")), "input: 빠진 키입니다 (compare_to request, action exclude에 필요)"),
+    (spec(r0(input="room")), "input: 이 규칙(compare_to purchased, action exclude)에는 쓰지 않는 키입니다"),
+    (spec(r0(compare_to="request", input="Room")), "input: 영어 소문자로 시작하고 영어 소문자, 숫자, _만 쓴 이름"),
+    (spec(r0(compare_to="request", input=3)), "input: 영어 소문자로 시작하고"),
+    (spec(r0(map={"x": ["A"]})), "map: 이 규칙(compare_to purchased, action exclude)에는 쓰지 않는 키입니다"),
+    (spec(r0(compare_to="request", input="room", map=[])), "map: 입력값 → 값 목록의 객체여야 합니다"),
+    (spec(r0(compare_to="request", input="room", map={})), "map: 입력값 → 값 목록의 객체"),
+    (spec(r0(compare_to="request", input="room", map={"x": "A"})), "map: 입력값 → 값 목록의 객체"),
+    (spec(r0(compare_to="request", input="room", map={"x": ["Z"]})), "map: 'Z'는 in_category의 값"),
+    (spec(linked(link={**LINK, "from": "request"}, input="room", map={"x": ["Z"]})),
+     "map: 'Z'는 in_category, pairs_with의 값"),
+    (spec(r0(query_scale=2)), "query_scale: 이 규칙(compare_to purchased, action exclude)에는 쓰지 않는 키입니다"),
+    (spec(r0(action="boost", level="weak", query_scale=0)), "query_scale: 0보다 큰 수여야 합니다 (0)"),
+    (spec(r0(action="boost", level="weak", query_scale=True)), "query_scale: 0보다 큰 수"),
+    (spec(r0(action="boost", level="weak", query_scale=float("nan"))), "query_scale: 0보다 큰 수"),
+    (spec(r0(skip_items={"relation": "has_color", "values": ["White"]})),
+     "skip_items: 이 규칙(compare_to purchased, action exclude)에는 쓰지 않는 키입니다"),
+    (spec(r0(action="boost", level="weak", skip_items=["White"])), 'skip_items: {"relation": 상품 속성 관계'),
+    (spec(r0(action="boost", level="weak", skip_items={"relation": "has_color", "values": []})),
+     'skip_items: {"relation": 상품 속성 관계'),
+    (spec(r0(action="boost", level="weak", skip_items={"relation": "has_color", "values": ["White"], "x": 1})),
+     'skip_items: {"relation": 상품 속성 관계'),
+    (spec(r0(action="boost", level="weak", skip_items={"relation": "color", "values": ["White"]})),
+     "skip_items: relation이 이 도메인의 상품 속성 관계가 아닙니다 ('color')"),
+    (spec(r0(action="boost", level="weak", skip_items={"relation": "has_color", "values": ["Z"]})),
+     "skip_items: 'Z'는 has_color의 값"),
     # the rest of a rule
     (spec(r0(action="hide")), "action: exclude, keep, front, boost, penalize, limit 중 하나"),
     (spec(r0(compare_to="list")), "compare_to: list(목록 안의 다른 상품)는 개수 제한(action limit)과만"),

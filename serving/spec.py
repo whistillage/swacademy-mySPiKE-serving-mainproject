@@ -7,8 +7,9 @@
 levels (optional) sets the degrees of boost and penalize: x the basis's score spread. A level left out keeps its
 default (rules.DEFAULT_LEVELS); they must stay tiebreak < weak < medium < strong < very_strong.
 
-Options of a rule (6.2): link (⑤: relation, from, mode, direction), scale (boost, penalize), except (compare_to
-fixed), fill and except_ratio (limit).
+Options of a rule (6.2): link (⑤: relation, from, mode, direction), input and map (⑥, ⑤ from request, except
+request), scale, query_scale and skip_items (boost, penalize), except (compare_to fixed), fill and except_ratio
+(limit).
 
 load_spec() looks for every mistake before refusing: SpecError lists them all, each with its rule number and key.
 """
@@ -17,21 +18,22 @@ import dataclasses
 import hashlib
 import json
 import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from serving.rules import (ACTIONS, COMPARE_TO, DEFAULT_LEVELS, DIRECTIONS, EXCEPT, IF_MISSING, LINK_FROM,
-                           LINK_FROM_SUPPORTED, MODES, SCALES, SUPPORTED, Attributes)
+from serving.rules import (ACTIONS, COMPARE_TO, DEFAULT_LEVELS, DIRECTIONS, EXCEPT, IF_MISSING, LINK_FROM, MODES,
+                           SCALES, Attributes)
 
 MAX_LIST = 100
 TOP_KEYS = ("version", "source", "list_length", "exclude_purchased", "levels", "rules")
 TOP_REQUIRED = ("version", "list_length", "rules")
-RULE_KEYS = ("name", "relation", "compare_to", "values", "link", "action", "level", "max", "if_missing", "scale",
-             "except", "fill", "except_ratio")
+RULE_KEYS = ("name", "relation", "compare_to", "values", "link", "input", "map", "action", "level", "max",
+             "if_missing", "scale", "query_scale", "skip_items", "except", "fill", "except_ratio")
 RULE_REQUIRED = ("name", "relation", "compare_to", "action")
 LINK_KEYS = ("relation", "from", "mode", "direction")
 LINK_REQUIRED = ("relation", "from", "mode")
-NOT_YET = "아직 지원하지 않습니다 (Step 8-7에서 만드는 중)"
+INPUT_NAME = re.compile(r"[a-z][a-z0-9_]*")
 
 
 class SpecError(Exception):
@@ -42,7 +44,8 @@ class SpecError(Exception):
 
 @dataclass(frozen=True)
 class Link:
-    """⑤ (4.3): values joined to the base values (`source`: purchased, viewing, fixed) by an aux -> aux relation."""
+    """⑤ (4.3): values joined to the base values (`source`: purchased, viewing, fixed, request) by an aux -> aux
+    relation."""
     relation: str
     source: str
     mode: str
@@ -64,6 +67,10 @@ class Rule:
     excepts: tuple = ()              # fixed: values left out of the comparison ("purchased")
     fill: int | None = None          # limit: the fill pass that lifts it
     except_ratio: float | None = None   # limit
+    input: str | None = None         # ⑥, ⑤ from request, except request: the name in the request's inputs
+    mapping: dict | None = None      # map: input value -> aux indexes
+    query_scale: float | None = None    # boost, penalize: x the degree for a photo vector request
+    skip: tuple | None = None        # skip_items: (relation, aux indexes): items the rule does not touch
 
     def summary(self) -> str:
         """e.g. "in_category, linked, keep; link pairs_with from viewing pair forward" (the options after ";")."""
@@ -79,6 +86,12 @@ class Rule:
             more.append(f"fill {self.fill}")
         if self.except_ratio is not None:
             more.append(f"except_ratio {self.except_ratio:g}")
+        if self.input:
+            more.append(f"input {self.input}" + (f" (map {len(self.mapping)})" if self.mapping else ""))
+        if self.query_scale is not None:
+            more.append(f"query_scale {self.query_scale:g}")
+        if self.skip:
+            more.append(f"skip_items {self.skip[0]} {len(self.skip[1])}")
         return f"{self.relation}, {self.compare_to}, {self.action}" + ("; " + ", ".join(more) if more else "")
 
 
@@ -91,6 +104,11 @@ class Spec:
     rules: tuple
     sha256: str | None = None        # of the spec file
     levels: dict = field(default_factory=lambda: dict(DEFAULT_LEVELS))   # level -> x the score spread
+
+    @property
+    def inputs(self) -> list:
+        """The request inputs the rules use, in order."""
+        return list(dict.fromkeys(r.input for r in self.rules if r.input))
 
     @property
     def label(self) -> str:
@@ -136,11 +154,8 @@ def check_link(link, attrs: Attributes, bad) -> Link | None:
     if "relation" in link and not one_of(relation, attrs.links):
         found.append(bad("link.relation", f"이 도메인의 값→값 관계가 아닙니다 ({relation!r}). "
                                           f"쓸 수 있는 것: {', '.join(attrs.links) or '없음'}"))
-    if "from" in link:
-        if not one_of(source, LINK_FROM):
-            found.append(bad("link.from", f"{', '.join(LINK_FROM)} 중 하나여야 합니다 ({source!r})"))
-        elif source not in LINK_FROM_SUPPORTED:
-            found.append(bad("link.from", f"{source}는 {NOT_YET}"))
+    if "from" in link and not one_of(source, LINK_FROM):
+        found.append(bad("link.from", f"{', '.join(LINK_FROM)} 중 하나여야 합니다 ({source!r})"))
     if "mode" in link and not one_of(mode, MODES):
         found.append(bad("link.mode", f"{', '.join(MODES)} 중 하나여야 합니다 ({mode!r})"))
     if "direction" in link:
@@ -180,26 +195,28 @@ def check_rule(k: int, r, attrs: Attributes, names: set, problems: list) -> Rule
     known_relation = one_of(relation, attrs.relations)
     if "relation" in r and not known_relation:
         bad("relation", f"이 도메인의 상품 속성 관계가 아닙니다 ({relation!r}). 쓸 수 있는 것: {', '.join(attrs.relations)}")
-    if "compare_to" in r:
-        if not one_of(compare, COMPARE_TO):
-            bad("compare_to", f"{', '.join(COMPARE_TO)} 중 하나여야 합니다 ({compare!r})")
-        elif compare not in SUPPORTED:
-            bad("compare_to", f"{compare}는 {NOT_YET}")
+    if "compare_to" in r and not one_of(compare, COMPARE_TO):
+        bad("compare_to", f"{', '.join(COMPARE_TO)} 중 하나여야 합니다 ({compare!r})")
     if "action" in r and not one_of(action, ACTIONS):
         bad("action", f"{', '.join(ACTIONS)} 중 하나여야 합니다 ({action!r})")
     if compare in COMPARE_TO and action in ACTIONS and (compare == "list") != (action == "limit"):
         bad("compare_to", "list(목록 안의 다른 상품)는 개수 제한(action limit)과만 함께 씁니다")
 
     link = r.get("link")
-    from_fixed = compare == "linked" and isinstance(link, dict) and link.get("from") == "fixed"
-    needed = {"level": action in ("boost", "penalize"), "max": action == "limit",
-              "values": compare == "fixed" or from_fixed, "link": compare == "linked"}
-    optional = {"scale": action in ("boost", "penalize"), "except": compare == "fixed",
-                "fill": action == "limit", "except_ratio": action == "limit"}
+    link_from = link.get("from") if compare == "linked" and isinstance(link, dict) else None
+    excepts = r.get("except", [])
+    by_request = compare == "request" or link_from == "request" or (
+        compare == "fixed" and isinstance(excepts, list) and "request" in excepts)
+    boosting = action in ("boost", "penalize")
+    needed = {"level": boosting, "max": action == "limit", "values": compare == "fixed" or link_from == "fixed",
+              "link": compare == "linked", "input": by_request}
+    optional = {"scale": boosting, "query_scale": boosting, "skip_items": boosting, "except": compare == "fixed",
+                "fill": action == "limit", "except_ratio": action == "limit", "map": by_request}
     for key, need in needed.items():
         if need and key not in r:
-            bad(key, f"빠진 키입니다 (compare_to {compare}"
-                     + (", link.from fixed" if key == "values" and from_fixed else f", action {action}") + "에 필요)")
+            why = (f"link.from {link_from}" if key in ("values", "input") and link_from in ("fixed", "request")
+                   else "except request" if key == "input" and compare == "fixed" else f"action {action}")
+            bad(key, f"빠진 키입니다 (compare_to {compare}, {why}에 필요)")
         elif not need and key in r:
             bad(key, f"이 규칙(compare_to {compare}, action {action})에는 쓰지 않는 키입니다")
     for key, allowed in optional.items():
@@ -213,43 +230,69 @@ def check_rule(k: int, r, attrs: Attributes, names: set, problems: list) -> Rule
         bad("if_missing", f"{', '.join(IF_MISSING)} 중 하나여야 합니다 ({r['if_missing']!r})")
     if optional["scale"] and "scale" in r and not one_of(r["scale"], SCALES):
         bad("scale", f"{', '.join(SCALES)} 중 하나여야 합니다 ({r['scale']!r})")
-    excepts = r.get("except", [])
-    if optional["except"] and "except" in r:
-        if (not isinstance(excepts, list) or not excepts or not all(one_of(e, EXCEPT) for e in excepts)
-                or len(set(excepts)) != len(excepts)):
-            bad("except", f"{', '.join(EXCEPT)} 중에서 고른 목록이어야 합니다 ({excepts!r})")
-        elif "request" in excepts:
-            bad("except", f"request는 {NOT_YET}")
+    scale = r.get("query_scale")
+    if optional["query_scale"] and "query_scale" in r and not (
+            isinstance(scale, (int, float)) and not isinstance(scale, bool) and math.isfinite(scale) and scale > 0):
+        bad("query_scale", f"0보다 큰 수여야 합니다 ({scale!r})")
+    if optional["except"] and "except" in r and (
+            not isinstance(excepts, list) or not excepts or not all(one_of(e, EXCEPT) for e in excepts)
+            or len(set(excepts)) != len(excepts)):
+        bad("except", f"{', '.join(EXCEPT)} 중에서 고른 목록이어야 합니다 ({excepts!r})")
     if optional["fill"] and "fill" in r and not is_int(r["fill"], 1):
         bad("fill", f"1 이상의 정수여야 합니다 ({r['fill']!r})")
     ratio = r.get("except_ratio")
     if optional["except_ratio"] and "except_ratio" in r and not (
             isinstance(ratio, (int, float)) and not isinstance(ratio, bool) and 0 < ratio < 1):
         bad("except_ratio", f"0보다 크고 1보다 작은 수여야 합니다 ({ratio!r})")
+    if needed["input"] and "input" in r and not (isinstance(r["input"], str) and INPUT_NAME.fullmatch(r["input"])):
+        bad("input", f"영어 소문자로 시작하고 영어 소문자, 숫자, _만 쓴 이름이어야 합니다 ({r['input']!r})")
 
     checked_link = check_link(link, attrs, bad) if needed["link"] and "link" in r else None
+    via = checked_link.relation if checked_link else None
+
+    def resolve(key: str, rel: str, v: str, through: str | None = None) -> int | None:
+        """The one aux index `v` means in `rel` (and the link relation `through`), or None after a problem."""
+        found = attrs.resolve(rel, v, through)
+        if not found:
+            bad(key, f"{v!r}는 {rel + (f', {through}' if through else '')}의 값(aux_id나 정확한 이름)에 없습니다")
+        elif len(found) > 1:
+            bad(key, f"이름이 {v!r}인 값이 여럿입니다: {', '.join(attrs.aux_ids[k] for k in found)}. aux_id로 적어 주세요")
+        else:
+            return found[0]
+        return None
+
     resolved = []
     if needed["values"] and "values" in r:
         values = r["values"]
         if not isinstance(values, list) or not values or not all(text(v) for v in values):
             bad("values", "비어 있지 않은 문자열 목록이어야 합니다")
-        elif known_relation and (not from_fixed or checked_link is not None):
-            via = checked_link.relation if checked_link else None
-            for v in values:
-                found = attrs.resolve(relation, v, via)
-                where_ = relation + (f", {via}" if via else "")
-                if not found:
-                    bad("values", f"{v!r}는 {where_}의 값(aux_id나 정확한 이름)에 없습니다")
-                elif len(found) > 1:
-                    bad("values", f"이름이 {v!r}인 값이 여럿입니다: {', '.join(attrs.aux_ids[k] for k in found)}. "
-                                  f"aux_id로 적어 주세요")
-                else:
-                    resolved.append(found[0])
+        elif known_relation and (link_from != "fixed" or checked_link is not None):
+            resolved = [resolve("values", relation, v, via) for v in values]
+    mapping = None
+    if optional["map"] and "map" in r:
+        m = r["map"]
+        if (not isinstance(m, dict) or not m or not all(text(k) for k in m)
+                or not all(isinstance(v, list) and all(text(x) for x in v) for v in m.values())):
+            bad("map", '입력값 → 값 목록의 객체여야 합니다 (예: {"pregnant": ["tgt:prenatal"]}). 값 목록은 비어도 됩니다')
+        elif known_relation and (link_from != "request" or checked_link is not None):
+            through = via if link_from == "request" else None
+            mapping = {k: tuple(sorted({resolve("map", relation, x, through) for x in v})) for k, v in m.items()}
+    skip = None
+    if optional["skip_items"] and "skip_items" in r:
+        s = r["skip_items"]
+        if (not isinstance(s, dict) or set(s) != {"relation", "values"} or not isinstance(s["values"], list)
+                or not s["values"] or not all(text(v) for v in s["values"])):
+            bad("skip_items", '{"relation": 상품 속성 관계, "values": [값, ...]} 꼴이어야 합니다')
+        elif not one_of(s["relation"], attrs.relations):
+            bad("skip_items", f"relation이 이 도메인의 상품 속성 관계가 아닙니다 ({s['relation']!r})")
+        else:
+            skip = (s["relation"], tuple(sorted({resolve("skip_items", s["relation"], v) for v in s["values"]})))
     if len(problems) > start:
         return None
     return Rule(name, relation, compare, action, tuple(sorted(set(resolved))), r.get("level"), r.get("max"),
                 r.get("if_missing", "skip"), checked_link, r.get("scale"), tuple(excepts), r.get("fill"),
-                None if ratio is None else float(ratio))
+                None if ratio is None else float(ratio), r.get("input"), mapping,
+                None if scale is None else float(scale), skip)
 
 
 def check_levels(data, problems: list) -> dict:

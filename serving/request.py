@@ -7,24 +7,31 @@ bought (① of the rules), the item on screen (③), and warnings for what the r
                    counts twice)
     query_vector   a photo projected into the item space by the photo projector of the bundle's model
                    (vector_model must be the bundle's model version) -> that vector
-    viewing_item   the item on screen; when nothing else is given -> its own vector
+    viewing_item   the item on screen; when nothing else is given -> its own vector. An item outside the bundle that
+                   the rule-only attribute file lists (interior: any catalog item, with its category) -> the mean of
+                   the bundle items sharing its value there, with a warning
+    inputs         the user's inputs for the rules (⑥): name -> values, e.g. {"pregnancy": ["pregnant"]}
 
 user_id and query_vector cannot come together: there would be two bases. ① = the user's training purchases (user_id)
 and user_items. user_items that are not in the bundle are left out with a warning; when none is left, it is as if
 user_items had not been given. The viewing item is always left out of the list (3.3).
 
 The basis names which score spread its rule degrees use (3.4): a trained user's, a mean vector's (user_items and
-query_vector), or one item's.
+the stand-in of an item outside the bundle), a photo vector's (the server's photo_spread; else a mean vector's), or
+one item's.
 """
 
 import math
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 
 import numpy as np
 
 BASES = ("user_id", "user_items", "query_vector", "viewing_item")     # in the order they are chosen
-SPREAD_OF = {"user_id": "trained", "user_items": "foldin", "query_vector": "foldin", "viewing_item": "one_item"}
+SPREAD_OF = {"user_id": "trained", "user_items": "foldin", "query_vector": "photo", "viewing_item": "one_item"}
 MAX_USER_ITEMS = 500
+MAX_INPUT_VALUES = 100
+INPUT_NAME = re.compile(r"[a-z][a-z0-9_]*")
 SHOWN = 10                       # left-out IDs a warning names
 
 
@@ -39,10 +46,14 @@ class Basis:
     purchased: np.ndarray        # ①: item rows, ascending, each once
     viewing: int | None = None   # ③: the viewing item's row
     warnings: tuple = ()
+    viewing_id: str | None = None
+    outside: dict | None = None  # ③ of a viewing item outside the bundle: relation -> its aux indexes
+    stand_in: bool = False       # the vector is the mean standing in for a viewing item outside the bundle
+    inputs: dict = field(default_factory=dict)   # name -> values (strings)
 
     @property
     def spread_kind(self) -> str:
-        return SPREAD_OF[self.kind]
+        return "foldin" if self.stand_in else SPREAD_OF[self.kind]
 
 
 def trained_basis(bundle, row: int) -> Basis:
@@ -90,6 +101,24 @@ def user_rows(bundle, user_items, weights) -> tuple:
     return rows, kept, warnings
 
 
+def inputs_of(inputs) -> dict:
+    """The request's inputs, checked: name -> tuple of values."""
+    if not isinstance(inputs, dict):
+        raise RequestError('inputs는 이름 → 값 목록의 객체여야 합니다 (예: {"pregnancy": ["pregnant"]})')
+    out = {}
+    for name, values in inputs.items():
+        if not isinstance(name, str) or not INPUT_NAME.fullmatch(name):
+            raise RequestError(f"inputs의 이름은 영어 소문자로 시작하고 영어 소문자, 숫자, _만 씁니다: {name!r}")
+        if isinstance(values, str):
+            values = [values]
+        if not isinstance(values, (list, tuple)) or not all(text(v) for v in values):
+            raise RequestError(f"inputs.{name}는 비어 있지 않은 문자열의 목록이어야 합니다")
+        if len(values) > MAX_INPUT_VALUES:
+            raise RequestError(f"inputs.{name}의 값이 너무 많습니다 ({len(values)}개). {MAX_INPUT_VALUES}개까지 받습니다")
+        out[name] = tuple(dict.fromkeys(v.strip() for v in values))
+    return out
+
+
 def query_of(bundle, query_vector, vector_model) -> np.ndarray:
     if vector_model is None:
         raise RequestError("vector_model이 없습니다. query_vector를 만든 모델 버전을 함께 주세요")
@@ -107,9 +136,10 @@ def query_of(bundle, query_vector, vector_model) -> np.ndarray:
     return vector
 
 
-def basis_of(bundle, user_id=None, user_items=None, user_item_weights=None, query_vector=None, vector_model=None,
-             viewing_item=None) -> Basis:
-    """The request's basis (3.2), or RequestError naming what to fix."""
+def basis_of(bundle, attributes=None, user_id=None, user_items=None, user_item_weights=None, query_vector=None,
+             vector_model=None, viewing_item=None, inputs=None) -> Basis:
+    """The request's basis (3.2), or RequestError naming what to fix. `attributes` (rules.Attributes) knows the items
+    outside the bundle that the attribute file lists."""
     if user_id is not None and query_vector is not None:
         raise RequestError("user_id와 query_vector는 함께 줄 수 없습니다 (기준이 둘이 됨). 사진으로 추천받을 때는 "
                            "user_id를 빼고, 장바구니 등은 user_items로 주세요")
@@ -128,13 +158,16 @@ def basis_of(bundle, user_id=None, user_items=None, user_item_weights=None, quer
     items, weights, warnings = (np.zeros(0, dtype=np.int64), None, []) if user_items is None else \
         user_rows(bundle, user_items, user_item_weights)
     query = None if query_vector is None else query_of(bundle, query_vector, vector_model)
-    viewing = None
+    given = {} if inputs is None else inputs_of(inputs)
+    viewing, outside = None, None
     if viewing_item is not None:
         if not text(viewing_item):
             raise RequestError("viewing_item은 비어 있지 않은 상품 ID(문자열)여야 합니다")
         viewing = bundle.item_rows.get(viewing_item)
         if viewing is None:
-            raise RequestError(f"묶음에 없는 상품입니다 (viewing_item): {viewing_item}")
+            outside = attributes.outside.get(viewing_item) if attributes is not None else None
+            if outside is None:
+                raise RequestError(f"묶음에도 규칙 전용 속성 파일에도 없는 상품입니다 (viewing_item): {viewing_item}")
 
     bought = np.union1d(bundle.purchases[row], items) if row is not None else np.unique(items)
     if row is not None:
@@ -145,8 +178,19 @@ def basis_of(bundle, user_id=None, user_items=None, user_item_weights=None, quer
         kind, vector = "user_items", mean_vector(bundle, items, weights)
     elif viewing is not None:
         kind, vector = "viewing_item", bundle.items[viewing]
+    elif outside is not None:
+        rows = attributes.stand_in_rows(viewing_item)
+        relations = ", ".join(outside)
+        if not rows.size:
+            raise RequestError(f"묶음에 없는 상품이고, {relations}의 값이 같은 묶음 상품도 없어 기준을 만들 수 없습니다 "
+                               f"(viewing_item): {viewing_item}")
+        kind, vector = "viewing_item", mean_vector(bundle, rows)
+        warnings.append(f"묶음에 없는 상품이라, {relations}의 값이 같은 묶음 상품 {rows.size:,}개의 평균으로 대신했습니다 "
+                        f"(viewing_item): {viewing_item}")
     elif user_items:
         raise RequestError("기준이 없습니다: user_items의 상품이 모두 묶음에 없습니다. " + warnings[0])
     else:
         raise RequestError("기준이 없습니다: user_id, user_items, query_vector, viewing_item 중 하나는 있어야 합니다")
-    return Basis(kind, vector, bought.astype(np.int64), viewing, tuple(warnings))
+    stand_in = kind == "viewing_item" and outside is not None
+    return Basis(kind, vector, bought.astype(np.int64), viewing, tuple(warnings), viewing_item, outside, stand_in,
+                 given)

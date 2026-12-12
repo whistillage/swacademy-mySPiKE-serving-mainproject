@@ -1,0 +1,100 @@
+"""A domain's rule-only attribute file (harness design 5.2): attributes the rules need that the bundle's kg.csv does
+not hold. It is not used in training.
+
+    head_type,head,relation,tail_type,tail          the columns of kg.csv
+    item,WINE_179058,primary_grape,aux,Cabernet Sauvignon
+    aux,category:Beds,complements,aux,category:Nightstands
+
+Two kinds of relation; every row of a relation is the same kind:
+    item -> aux   the tail is a value ID of the bundle (auxs.csv) or a new value written as it is. The head is an item
+                  of the bundle, or (interior shop_category) an item of the service's catalog outside the bundle: its
+                  rows are used when it comes as the viewing item (design 3.2)
+    aux -> aux    for ⑤'s link.relation. The tail is a value ID of the bundle; the head is one too, or a new value
+                  that only comes in a request (supplement goal:sleep)
+
+load_attributes() checks the file against the bundle and raises AttributesError listing every problem.
+"""
+
+import csv
+import hashlib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+COLUMNS = ("head_type", "head", "relation", "tail_type", "tail")
+KINDS = (("item", "aux"), ("aux", "aux"))
+SHOWN = 20                      # problems an error lists
+
+
+class AttributesError(Exception):
+    def __init__(self, problems: list):
+        super().__init__("\n".join(problems))
+        self.problems = problems
+
+
+@dataclass
+class AttributeFile:
+    path: Path
+    sha256: str
+    kinds: dict                         # relation -> (head_type, tail_type), in the file's order
+    rows: dict                          # relation -> [(head, tail)]
+    outside: dict = field(default_factory=dict)   # relation -> the item heads not in the bundle (a set)
+
+    @property
+    def label(self) -> str:
+        """What a response names the file by (5.2): the first 12 characters of its sha256."""
+        return self.sha256[:12]
+
+
+def load_attributes(path, bundle) -> AttributeFile:
+    """Read a rule-only attribute file and check it against the bundle (5.2). Raises AttributesError."""
+    path = Path(path)
+    try:
+        raw = path.read_bytes()
+    except OSError as e:
+        raise AttributesError([f"속성 파일을 읽을 수 없습니다: {e}"]) from None
+    try:
+        lines = raw.decode("utf-8").splitlines()
+    except UnicodeDecodeError as e:
+        raise AttributesError([f"속성 파일이 UTF-8이 아닙니다: {e}"]) from None
+    table = list(csv.reader(lines))
+    if not table or tuple(table[0]) != COLUMNS:
+        raise AttributesError([f"속성 파일의 머리글이 {','.join(COLUMNS)}가 아닙니다"])
+
+    problems, kinds, rows, seen = [], {}, {}, set()
+    outside, items = {}, bundle.item_rows
+
+    def bad(n: int, message: str) -> None:
+        problems.append(f"{n}번째 줄: {message}")
+
+    for n, r in enumerate(table[1:], 2):
+        if len(r) != len(COLUMNS):
+            bad(n, f"칸 수가 {len(COLUMNS)}개가 아닙니다")
+            continue
+        head_type, head, relation, tail_type, tail = (x.strip() for x in r)
+        if not all((head_type, head, relation, tail_type, tail)):
+            bad(n, "빈 칸이 있습니다")
+            continue
+        if (head_type, tail_type) not in KINDS:
+            bad(n, f"종류가 item→aux나 aux→aux가 아닙니다 ({head_type}→{tail_type})")
+            continue
+        if relation in bundle.relations:
+            bad(n, f"관계 {relation}는 묶음에 이미 있습니다. 규칙 전용 관계는 다른 이름이어야 합니다")
+            continue
+        if kinds.setdefault(relation, (head_type, tail_type)) != (head_type, tail_type):
+            bad(n, f"관계 {relation}의 줄이 모두 같은 종류가 아닙니다 ({'→'.join(kinds[relation])}와 "
+                   f"{head_type}→{tail_type})")
+            continue
+        if tail_type == "aux" and head_type == "aux" and tail not in bundle.auxs:
+            bad(n, f"값→값 관계의 꼬리 {tail}가 묶음의 값 ID(auxs.csv)가 아닙니다")
+            continue
+        if (relation, head, tail) in seen:
+            bad(n, "같은 줄이 앞에 있습니다")
+            continue
+        seen.add((relation, head, tail))
+        if head_type == "item" and head not in items:
+            outside.setdefault(relation, set()).add(head)
+        rows.setdefault(relation, []).append((head, tail))
+    if problems:
+        more = [f"그 밖에 {len(problems) - SHOWN}개"] if len(problems) > SHOWN else []
+        raise AttributesError([f"속성 파일 {path.name}: {p}" for p in problems[:SHOWN]] + more)
+    return AttributeFile(path, hashlib.sha256(raw).hexdigest(), kinds, rows, outside)

@@ -123,7 +123,12 @@ def test_a_long_warning_names_ten(rec):
     ({"user_items": "0I1"}, "user_items는 상품 ID"),
     ({"user_items": ["0I1", 3]}, "user_items는 상품 ID"),
     ({"user_items": ["0I1"] * (MAX_USER_ITEMS + 1)}, f"user_items가 너무 많습니다 \\(501개\\). {MAX_USER_ITEMS}개까지"),
-    ({"viewing_item": "nope"}, r"묶음에 없는 상품입니다 \(viewing_item\): nope"),
+    ({"viewing_item": "nope"}, r"묶음에도 규칙 전용 속성 파일에도 없는 상품입니다 \(viewing_item\): nope"),
+    ({"user_id": "U0", "inputs": ["pregnant"]}, "inputs는 이름 → 값 목록의 객체"),
+    ({"user_id": "U0", "inputs": {"Pregnancy": ["pregnant"]}}, "inputs의 이름은 영어 소문자로 시작하고"),
+    ({"user_id": "U0", "inputs": {"pregnancy": [""]}}, "inputs.pregnancy는 비어 있지 않은 문자열의 목록"),
+    ({"user_id": "U0", "inputs": {"pregnancy": [1]}}, "inputs.pregnancy는 비어 있지 않은 문자열의 목록"),
+    ({"user_id": "U0", "inputs": {"pregnancy": ["x"] * 101}}, r"inputs.pregnancy의 값이 너무 많습니다 \(101개\)"),
     ({"user_id": "U0", "viewing_item": ""}, "viewing_item은 비어 있지 않은"),
 ])
 def test_bad_requests(rec, request_, message):
@@ -208,10 +213,15 @@ def test_cli_request_errors(folder, capsys):
     assert recommend.main([str(folder), "--viewing", "nope"]) == 2
     assert recommend.main([str(folder), "--vector", "0,1"]) == 2
     out = capsys.readouterr().out
-    assert "오류: 묶음에 없는 상품입니다 (viewing_item): nope" in out and "오류: vector_model이 없습니다" in out
+    assert "오류: 묶음에도 규칙 전용 속성 파일에도 없는 상품입니다 (viewing_item): nope" in out
+    assert "오류: vector_model이 없습니다" in out
 
 
 def test_cli_check_shows_every_spread(folder, capsys):
     assert recommend.main([str(folder)]) == 0
     out = capsys.readouterr().out
-    assert "점수 폭 (1위와 20위 차이의 중앙값): 학습된 사용자 1.562, 상품 목록 평균 4.500, 상품 하나 4.500." in out
+    assert ("점수 폭 (1위와 20위 차이의 중앙값): 학습된 사용자 1.562, 상품 목록 평균 4.500, 상품 하나 4.500, "
+            "사진 벡터 4.500. 사진 벡터는 상품 목록 평균의 폭") in out
+    assert "규칙 전용 속성 파일: 없음" in out
+    assert recommend.main([str(folder), "--photo-spread", "0.7"]) == 0
+    assert "사진 벡터 0.700. 사진 벡터는 서버 설정값" in capsys.readouterr().out

@@ -16,18 +16,16 @@ from dataclasses import dataclass
 
 import numpy as np
 
-COMPARE_TO = ("purchased", "list", "viewing", "fixed", "linked")   # ① ② ③ ④ ⑤ of the request form
-SUPPORTED = ("purchased", "list", "viewing", "fixed", "linked")
+COMPARE_TO = ("purchased", "list", "viewing", "fixed", "linked", "request")   # ① ② ③ ④ ⑤ ⑥
 ACTIONS = ("exclude", "keep", "front", "boost", "penalize", "limit")
 IF_MISSING = ("skip", "exclude")
 DEFAULT_LEVELS = {"tiebreak": 0.01, "weak": 0.1, "medium": 0.25, "strong": 0.5, "very_strong": 1.2}
 #                 x the basis's score spread, in this order; a spec's levels may change them (spec.py)
 LINK_FROM = ("purchased", "viewing", "fixed", "request")           # the base values of ⑤: ① ③ ④ ⑥
-LINK_FROM_SUPPORTED = ("purchased", "viewing", "fixed")             # request: Step 8-7-3
 MODES = ("pair", "family")
 DIRECTIONS = ("both", "forward")
 SCALES = ("share", "share_larger")
-EXCEPT = ("purchased", "request")                                   # request: Step 8-7-3
+EXCEPT = ("purchased", "request")
 
 
 @dataclass
@@ -72,14 +70,18 @@ class Relation:
 
 
 class Attributes:
-    """Every item -> aux and aux -> aux relation of a bundle, indexed for the rules. Aux index k = the k-th row of
-    auxs.csv."""
+    """Every item -> aux and aux -> aux relation of a bundle and of its rule-only attribute file (attributes.py),
+    indexed for the rules. Aux index k = the k-th row of auxs.csv; the file's new values come after, each named by
+    its own text. Items of the file outside the bundle keep their values in `outside` (item ID -> relation -> aux
+    indexes), for a viewing item outside the bundle (3.2)."""
 
-    def __init__(self, bundle):
+    def __init__(self, bundle, extra=None):
         self.aux_ids = list(bundle.auxs)
         self.aux_index = {a: k for k, a in enumerate(self.aux_ids)}
         self.names = [bundle.auxs[a][0] for a in self.aux_ids]
         self.n_items = len(bundle.item_ids)
+        self.file = extra
+        self.outside = {}
         pairs = {rel: set() for rel, types in bundle.relations.items() if types == ("item", "aux")}
         links = {rel: set() for rel, types in bundle.relations.items() if types == ("aux", "aux")}
         for _, head, rel, _, tail in bundle.kg:
@@ -87,9 +89,37 @@ class Attributes:
                 pairs[rel].add((bundle.item_rows[head], self.aux_index[tail]))
             elif rel in links:
                 links[rel].add((self.aux_index[head], self.aux_index[tail]))
+        for rel, kind in (extra.kinds.items() if extra else ()):
+            found = pairs.setdefault(rel, set()) if kind == ("item", "aux") else links.setdefault(rel, set())
+            for head, tail in extra.rows[rel]:
+                if kind == ("aux", "aux"):
+                    found.add((self.index_of(head), self.aux_index[tail]))
+                elif head in bundle.item_rows:
+                    found.add((bundle.item_rows[head], self.index_of(tail)))
+                else:
+                    self.outside.setdefault(head, {}).setdefault(rel, set()).add(self.index_of(tail))
         self.relations = {rel: Relation.of(found, self.n_items) for rel, found in pairs.items()}
         self.links = {rel: np.array(sorted(found), dtype=np.int64).reshape(-1, 2) for rel, found in links.items()}
         self._families = {}
+        self._stand_ins = {}
+
+    def index_of(self, value: str) -> int:
+        """The aux index of a value ID, or of a new value (added on first sight, named by its text)."""
+        if value not in self.aux_index:
+            self.aux_index[value] = len(self.aux_ids)
+            self.aux_ids.append(value)
+            self.names.append(value)
+        return self.aux_index[value]
+
+    def stand_in_rows(self, item_id: str) -> np.ndarray:
+        """The bundle items that share a value with an item outside the bundle, in a relation of the attribute file
+        that lists it (interior: the same catalog category). Their mean vector stands in for it (3.2)."""
+        if item_id not in self._stand_ins:
+            match = np.zeros(self.n_items, dtype=bool)
+            for rel, values in self.outside[item_id].items():
+                match |= self.relations[rel].matches(self.mask(values))
+            self._stand_ins[item_id] = np.flatnonzero(match)
+        return self._stand_ins[item_id]
 
     @property
     def n_aux(self) -> int:

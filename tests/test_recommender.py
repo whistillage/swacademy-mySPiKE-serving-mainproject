@@ -28,12 +28,14 @@ def test_ranking_leaves_bought_items_out_and_breaks_ties_by_row(rec):
 
 def test_score_spread(rec):
     assert rec.spread == SPREAD
-    assert rec.spreads == {"trained": SPREAD, "foldin": FOLDIN_SPREAD, "one_item": ONE_ITEM_SPREAD}
+    assert rec.spreads == {"trained": SPREAD, "foldin": FOLDIN_SPREAD, "one_item": ONE_ITEM_SPREAD,
+                           "photo": FOLDIN_SPREAD}                     # no photo_spread: a mean vector's
 
 
 def test_recommend(rec):
     assert rec.recommend("U0", 3) == {
-        "dataset": "toy_v1", "model_version": "20261206-000000_spike", "spec_version": "none", "user_id": "U0",
+        "dataset": "toy_v1", "model_version": "20261206-000000_spike", "spec_version": "none",
+        "attributes_version": None, "user_id": "U0",
         "basis": "user_id", "viewing_item": None,
         "items": [{"rank": 1, "item_id": "0I1", "name": "Item 1", "score": 2.0, "model_score": 2.0, "applied": []},
                   {"rank": 2, "item_id": "0I2", "name": "Item 2", "score": 2.0, "model_score": 2.0, "applied": []},

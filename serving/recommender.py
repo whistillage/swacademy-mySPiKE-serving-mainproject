@@ -3,7 +3,7 @@ spec's rules, the top n.
 
 Recommender.open() loads a serving bundle (bundle.py) and checks it against its own sample_scores.csv: the top items
 of those users, computed here with no rules, must be the file's items with the file's scores (harness design 2.2).
-Then it reads the domain's spec (spec.py), if one is given.
+Then it reads the domain's rule-only attribute file (attributes.py) and spec (spec.py), if given.
 
 A request's basis (request.py) gives the vector the items are scored against, the items counted as bought (①) and
 the item on screen (③). Left out by default (3.3): the bought items (unless the spec says exclude_purchased false)
@@ -18,8 +18,10 @@ The rules run on every item, not on a cut list (1.1, chapter 4):
                               the list `max` times waits (fill) or goes; except_ratio lets a waiting item in early
                               (fill())
 Equal places keep the model's order: higher score first, then the smaller item row.
-The target values (4.3): ① the bought items' values, ③ the viewing item's, ④ the spec's (less the bought items'
-values with except purchased), ⑤ the values linked to one of those (pair) or their families (family).
+The target values (4.3, 4.4): ① the bought items' values, ③ the viewing item's (for one outside the bundle, the
+attribute file's), ④ the spec's (less the bought items' values with except purchased, and the request's with except
+request), ⑥ the request's inputs (through the rule's map, if any), ⑤ the values linked to one of those (pair) or
+their families (family). An input value the relation does not have is left out with a warning.
 A rule with nothing to compare with is left out, its if_missing too (4.5): ① when nothing was bought, ③ when no
 item is viewed or it has no value for the relation (⑤ as its from), and a keep rule whose values to keep are none.
 """
@@ -28,6 +30,7 @@ from pathlib import Path
 
 import numpy as np
 
+from serving.attributes import load_attributes
 from serving.bundle import Bundle, BundleError, load_bundle
 from serving.request import Basis, RequestError, basis_of, mean_vector, trained_basis  # noqa: F401 (RequestError)
 from serving.rules import Attributes
@@ -38,7 +41,7 @@ SAMPLE_TOLERANCE = 1e-6     # sample_scores.csv rounds to 6 decimals (off by 5e-
 SPREAD_RANK = 20            # score spread: median of (rank 1 score - rank 20 score), the left-out items not ranked
 SPREAD_ROWS = 2000          # users it is measured on: all of them up to this many, else this many evenly spaced
 ONE_ITEM_SEED = 0           # which purchased item stands for one item (score_spreads)
-SPREADS = {"trained": "학습된 사용자", "foldin": "상품 목록 평균", "one_item": "상품 하나"}   # 3.4
+SPREADS = {"trained": "학습된 사용자", "foldin": "상품 목록 평균", "one_item": "상품 하나", "photo": "사진 벡터"}   # 3.4
 
 
 def evenly(n: int) -> np.ndarray:
@@ -61,20 +64,33 @@ def gaps(vectors: np.ndarray, items: np.ndarray, left_out: list) -> list:
 
 
 class Recommender:
-    def __init__(self, bundle: Bundle, spec: Spec = EMPTY):
+    def __init__(self, bundle: Bundle, spec: Spec = EMPTY, attributes=None, photo_spread: float | None = None):
+        """`attributes`: the domain's rule-only attribute file (attributes.AttributeFile), if any. `photo_spread`:
+        the score spread of photo vectors (3.4, the server's setting); without it they use a mean vector's."""
         self.bundle = bundle
-        self.attributes = Attributes(bundle)
+        self.attribute_file = attributes
+        self.attributes = Attributes(bundle, attributes)
         self.spec = spec
         self.spreads = self.score_spreads()
+        self.spreads["photo"] = self.spreads["foldin"] if photo_spread is None else float(photo_spread)
+        self.photo_spread_given = photo_spread is not None
 
     @classmethod
-    def open(cls, folder, spec_file=None) -> "Recommender":
-        """Load and check a bundle, the self-check included (BundleError), then read its spec (SpecError)."""
-        rec = cls(load_bundle(Path(folder)))
+    def open(cls, folder, spec_file=None, attributes_file=None, photo_spread=None) -> "Recommender":
+        """Load and check a bundle, the self-check included (BundleError), then read its attribute file
+        (AttributesError) and spec (SpecError)."""
+        bundle = load_bundle(Path(folder))
+        extra = None if attributes_file is None else load_attributes(attributes_file, bundle)
+        rec = cls(bundle, attributes=extra, photo_spread=photo_spread)
         rec.check_samples()
         if spec_file is not None:
             rec.spec = load_spec(spec_file, rec.attributes)
         return rec
+
+    @property
+    def attributes_version(self) -> str | None:
+        """The attribute file's label (sha256, 12 characters), or None."""
+        return self.attribute_file.label if self.attribute_file else None
 
     @property
     def spread(self) -> float:
@@ -108,30 +124,66 @@ class Recommender:
 
     def basis(self, **request) -> Basis:
         """The basis of a request (request.basis_of; RequestError)."""
-        return basis_of(self.bundle, **request)
+        return basis_of(self.bundle, self.attributes, **request)
 
-    def base_values(self, rule, source: str, basis: Basis) -> np.ndarray | None:
-        """The values of the rule's relation that `source` (purchased ①, viewing ③, fixed ④) gives, or None when
-        there is nothing to compare with (4.5): nothing bought; no viewing item, or it has no value."""
+    def input_values(self, rule, basis: Basis, warnings: list) -> np.ndarray | None:
+        """The values of the rule's input (4.4): through its map, else the values of its relation (and of the link
+        relation for ⑤ from request) by aux_id or exact name. None when the input is not given or gives no value;
+        values it cannot use are left out with a warning."""
+        given = basis.inputs.get(rule.input)
+        if not given:
+            return None
+        attrs = self.attributes
+        through = rule.link.relation if rule.link and rule.link.source == "request" else None
+        values = np.zeros(attrs.n_aux, dtype=bool)
+        for v in given:
+            if rule.mapping is not None:
+                if v not in rule.mapping:
+                    warnings.append(f"inputs.{rule.input}의 값 {v!r}는 명세의 map에 없어 무시했습니다 "
+                                    f"(받는 값: {', '.join(rule.mapping)})")
+                    continue
+                values[list(rule.mapping[v])] = True
+            else:
+                found = attrs.resolve(rule.relation, v, through)
+                if not found:
+                    where = rule.relation + (f", {through}" if through else "")
+                    warnings.append(f"inputs.{rule.input}의 값 {v!r}는 {where}의 값에 없어 무시했습니다")
+                    continue
+                values[found] = True
+        return values if values.any() else None
+
+    def base_values(self, rule, source: str, basis: Basis, warnings: list) -> np.ndarray | None:
+        """The values of the rule's relation that `source` (purchased ①, viewing ③, fixed ④, request ⑥) gives, or
+        None when there is nothing to compare with (4.5): nothing bought; no viewing item, or it has no value; the
+        input not given."""
         attrs = self.attributes
         rel = attrs.relations[rule.relation]
         if source == "purchased":
             return rel.values_of(basis.purchased, attrs.n_aux) if basis.purchased.size else None
         if source == "viewing":
-            if basis.viewing is None:
+            if basis.viewing is not None:
+                values = rel.values_of(np.array([basis.viewing]), attrs.n_aux)
+            elif basis.outside and rule.relation in basis.outside:          # outside the bundle: the file's values
+                values = attrs.mask(basis.outside[rule.relation])
+            else:
                 return None
-            values = rel.values_of(np.array([basis.viewing]), attrs.n_aux)
             return values if values.any() else None
+        if source == "request":
+            return self.input_values(rule, basis, warnings)
         values = attrs.mask(rule.values)
         if "purchased" in rule.excepts and basis.purchased.size:
             values &= ~rel.values_of(basis.purchased, attrs.n_aux)      # e.g. the audiences the user bought for
+        if "request" in rule.excepts:
+            asked = self.input_values(rule, basis, warnings)               # e.g. pregnant -> tgt:prenatal
+            if asked is not None:
+                values &= ~asked
         return values
 
-    def target(self, rule, basis: Basis) -> tuple | None:
+    def target(self, rule, basis: Basis, warnings: list) -> tuple | None:
         """(the relation the items are compared on, the target values) of a rule that is not a limit, or None when
         it has nothing to compare with (4.5). ⑤ (4.3): pairs of the base values, or both sides in families."""
         attrs, link = self.attributes, rule.link
-        base = self.base_values(rule, link.source if link else rule.compare_to, basis)
+        base = self.base_values(rule, link.source if link else rule.compare_to, basis, warnings)
         if base is None:
             return None
         if link is None:
@@ -140,9 +192,11 @@ class Recommender:
             return attrs.relations[rule.relation], attrs.linked(link.relation, base, link.direction)
         return attrs.family_relation(rule.relation, link.relation), attrs.family_of(link.relation, base)
 
-    def rank(self, basis: Basis, spec: Spec, n: int) -> list:
+    def rank(self, basis: Basis, spec: Spec, n: int, warnings: list | None = None) -> list:
         """The top n items for `basis` under `spec` (3.5): (item row, model score, score after the rules, names of
-        the rules that placed it: keep, front, boost and penalize rules it matches)."""
+        the rules that placed it: keep, front, boost and penalize rules it matches). Warnings about the request's
+        inputs go to `warnings`."""
+        warnings = [] if warnings is None else warnings
         b, attrs = self.bundle, self.attributes
         scores = b.items @ basis.vector
         adjusted = scores.copy()
@@ -159,7 +213,7 @@ class Recommender:
                     keep &= attrs.relations[rule.relation].has_value
                 limits.append(rule)
                 continue
-            found = self.target(rule, basis)
+            found = self.target(rule, basis, warnings)
             if found is None:
                 continue                     # nothing to compare with: not applied, if_missing neither (4.5)
             rel, target = found
@@ -171,6 +225,8 @@ class Recommender:
             if rule.action == "exclude":
                 keep &= ~match
                 continue
+            if rule.skip:                    # skip_items: the rule does not touch these items
+                match = match & ~attrs.relations[rule.skip[0]].matches(attrs.mask(rule.skip[1]))
             placed.append((rule.name, match))
             if rule.action == "keep":
                 keep &= match | ~rel.has_value
@@ -178,6 +234,8 @@ class Recommender:
                 fronts.append(match)
             else:
                 step = (1 if rule.action == "boost" else -1) * spec.levels[rule.level] * spread
+                if rule.query_scale is not None and basis.kind == "query_vector":
+                    step *= rule.query_scale
                 share = rel.share(target, rule.scale == "share_larger") if rule.scale else 1.0
                 adjusted[match] += (step * share)[match] if rule.scale else step
         candidates = np.flatnonzero(keep)
@@ -251,21 +309,26 @@ class Recommender:
         return chosen
 
     def recommend(self, user_id: str | None = None, n: int | None = None, *, user_items=None, user_item_weights=None,
-                  query_vector=None, vector_model=None, viewing_item=None) -> dict:
+                  query_vector=None, vector_model=None, viewing_item=None, inputs=None) -> dict:
         """The top n items (default: the spec's list_length) for a request (3.1; the response of MCP server design
         3.3 without the domain, which comes with the server). Fewer than n when the rules leave fewer items."""
         n = self.spec.list_length if n is None else n
         if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_N:
             raise RequestError(f"n은 1 ~ {MAX_N} 사이의 정수여야 합니다: {n!r}")
         basis = self.basis(user_id=user_id, user_items=user_items, user_item_weights=user_item_weights,
-                           query_vector=query_vector, vector_model=vector_model, viewing_item=viewing_item)
+                           query_vector=query_vector, vector_model=vector_model, viewing_item=viewing_item,
+                           inputs=inputs)
         b = self.bundle
+        warnings = list(basis.warnings)
+        unused = [name for name in basis.inputs if name not in self.spec.inputs]
+        if unused:
+            warnings.append(f"이 도메인의 명세가 쓰지 않는 입력이라 무시했습니다: {', '.join(unused)}")
         items = [{"rank": rank, "item_id": b.item_ids[i], "name": b.item_names[i], "score": round(score, 6),
                   "model_score": round(model, 6), "applied": applied}
-                 for rank, (i, model, score, applied) in enumerate(self.rank(basis, self.spec, n), 1)]
+                 for rank, (i, model, score, applied) in enumerate(self.rank(basis, self.spec, n, warnings), 1)]
         return {"dataset": b.dataset, "model_version": b.model_version, "spec_version": self.spec.label,
-                "user_id": user_id, "basis": basis.kind, "viewing_item": viewing_item, "items": items,
-                "warnings": list(basis.warnings)}
+                "attributes_version": self.attributes_version, "user_id": user_id, "basis": basis.kind,
+                "viewing_item": viewing_item, "items": items, "warnings": list(dict.fromkeys(warnings))}
 
     def check_samples(self) -> None:
         """Each sample_scores.csv user's top items, computed with no rules, must be the file's (rows and scores)."""
