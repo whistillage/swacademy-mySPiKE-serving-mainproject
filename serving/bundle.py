@@ -1,4 +1,4 @@
-"""Read a serving bundle and check it (design chapter 3).
+"""Read a serving bundle and check it (harness design chapter 2).
 
 A serving bundle is the export/ folder that mySPiKE's tools/export_embeddings.py writes for a training run,
 formatVersion 2:
@@ -11,7 +11,7 @@ formatVersion 2:
     auxs.csv, relations.csv
     manifest.json                the format, the run it came from, the sha256 of every file above
 
-load_bundle() refuses a bundle that fails a check of design 3.2 with a BundleError naming the file and the problem.
+load_bundle() refuses a bundle that fails a check of harness design 2.2 with a BundleError naming the file and the problem.
 """
 
 import csv
@@ -221,7 +221,7 @@ def read_samples(file: Path) -> list:
 
 
 def load_bundle(folder: Path) -> Bundle:
-    """Read every file of the bundle and check it (design 3.2, all but the self-check)."""
+    """Read every file of the bundle and check it (harness design 2.2, all but the self-check)."""
     folder = Path(folder)
     m = read_manifest(folder)
     check_hashes(folder, m["sha256"])

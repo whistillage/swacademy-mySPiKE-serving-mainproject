@@ -1,4 +1,4 @@
-"""The server's settings (design 6.5): which domains it serves, from configs/serve.json.
+"""The server's settings (MCP server design 2.1): which domains it serves, from configs/serve.json.
 
     {"domains": {"interior_room": {"bundle": "../mySPiKE/data/.../export", "spec": "specs/interior_room.json",
                                    "attributes": "attributes/interior_room.csv",

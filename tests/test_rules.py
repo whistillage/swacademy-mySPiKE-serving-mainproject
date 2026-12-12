@@ -1,4 +1,4 @@
-"""The rules (design 4.2) on the tiny bundle of fake_bundle.py (see its table of scores and attributes).
+"""The rules (harness design chapter 4) on the tiny bundle of fake_bundle.py (see its table of scores and attributes).
 
 User U0 bought item 0 (category A). Its scores for items 0-5 are 3, 2, 2, 0, 1, 0.5; with no rules its list is
 1 2 4 5 3. Items with category A: 0, 1, 5; with B: 2, 3, 5; no category: 4; brand X: 4.

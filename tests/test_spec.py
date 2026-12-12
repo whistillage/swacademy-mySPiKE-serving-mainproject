@@ -1,4 +1,4 @@
-"""serving/spec.py, check_spec.py and recommend.py --spec: spec checks (design 5.3) on the tiny bundle of
+"""serving/spec.py, check_spec.py and recommend.py --spec: spec checks (harness design 6.4) on the tiny bundle of
 fake_bundle.py."""
 
 import hashlib

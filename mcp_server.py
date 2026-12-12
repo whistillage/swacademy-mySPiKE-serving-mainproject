@@ -7,8 +7,8 @@ the self-check included), then its rule-only attribute file and row order file (
 domain that fails is left out and the reason is logged; with no domain left the server does not start. Everything is
 read once: restart the server to apply a change.
 
-Three tools (design chapter 3): recommend (a list, or rows), score_items (a service's candidates scored, no rules)
-and list_domains. No tool shows or changes a spec. stdout carries the MCP messages, so every log line goes to stderr.
+Three tools (MCP server design chapter 3): recommend (a list, or rows), score_items (a service's candidates scored,
+no rules) and list_domains. No tool shows or changes a spec. stdout carries the MCP messages, so every log line goes to stderr.
 
 Exit codes (when it does not start): 2 the settings file has mistakes, 3 no domain could be loaded.
 """

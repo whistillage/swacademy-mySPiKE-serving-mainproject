@@ -1,4 +1,4 @@
-"""serving/config.py and mcp_server.py (design chapter 6) on the tiny bundle of fake_bundle.py, through an MCP
+"""serving/config.py and mcp_server.py (MCP server design) on the tiny bundle of fake_bundle.py, through an MCP
 client: in-process for most tests, over a real stdio subprocess for one."""
 
 import json

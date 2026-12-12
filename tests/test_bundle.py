@@ -1,4 +1,4 @@
-"""serving/bundle.py and the self-check (design 3.2) on the tiny bundle of fake_bundle.py."""
+"""serving/bundle.py and the self-check (harness design 2.2) on the tiny bundle of fake_bundle.py."""
 
 import numpy as np
 import pytest

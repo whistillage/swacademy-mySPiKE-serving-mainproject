@@ -1,4 +1,4 @@
-"""Check a spec against a serving bundle without starting the server (design 5.3). Run it after editing a spec,
+"""Check a spec against a serving bundle without starting the server (harness design 6.4). Run it after editing a spec,
 before restarting the server.
 
     python check_spec.py specs/<domain>.json --bundle <bundle folder> [--attributes attributes/<domain>.csv]
