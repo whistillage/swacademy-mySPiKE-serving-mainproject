@@ -143,7 +143,7 @@ claude mcp get myspike-serving      # Status: Connected. 지우기: claude mcp r
 
 | 문서 | 내용 |
 |---|---|
-| SPiKE_추천_서빙_설계서 | Step 8 전체 설계: 층 구성(서빙 묶음, 하네스, MCP 서버, 에이전트), 저장소, 요청 흐름, 도메인별 현황, 단계 계획과 커밋 |
+| SPiKE_추천_서빙_설계서 | Step 8, 9 전체 설계: 층 구성(서빙 묶음, 하네스, MCP 서버, 에이전트, 도메인 사이트), 저장소와 사이트 fork, 요청 흐름, 도메인별 현황, 사이트 연결 계획, 단계 계획과 커밋 |
 | SPiKE_하네스_설계서 | 서빙 묶음, 추천 계산(요청 입력, 기준 점수, 점수 함수), 규칙, 규칙 전용 속성, 명세와 다섯 도메인 명세, 테스트와 기대 결과 예시 |
-| SPiKE_MCP_서버_설계서 | 서버 설정, 도구(`recommend`, `score_items`, `list_domains`)의 입력과 실제 응답, 오류, 연결과 Claude Code 등록 |
-| SPiKE_추천_에이전트_A2A_설계서 | (논의 단계) 추천 에이전트의 필수 기능, HITL 명세 변경, 추천 이유와 SPiKE의 설명 가능성 |
+| SPiKE_MCP_서버_설계서 | 서버 설정, 도구(`recommend`, `score_items`, `list_domains`)의 입력과 실제 응답, 오류, 연결과 Claude Code 등록. Step 9 설계 (초안): HTTP와 사이트별 접근 키 |
+| SPiKE_추천_에이전트_A2A_설계서 | Step 9 설계 (초안): 정한 것, 추천 에이전트의 필수 기능, A2A 규약(카드, 요청, 참고 데이터, 응답), 에이전트의 판단(Claude, 되묻기, 결과 검사, 고장), 시연 뒤의 HITL 명세 변경과 추천 이유 |
