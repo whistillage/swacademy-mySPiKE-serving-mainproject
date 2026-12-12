@@ -1,0 +1,56 @@
+"""Conversations (agent·A2A design 4.6): what the agent keeps between the messages of one contextId, in memory only.
+
+A conversation belongs to one site: the same contextId from another key is another conversation. Its context data
+builds up: a field in a new message replaces the same field from before (e.g. the candidates a site sends after the
+agent asked for them join the earlier request). `messages` belongs to the brain (its exchange with Claude, 9-3).
+
+A conversation 30 minutes past its last message is dropped; the brain keeps at most 20 turns. Restarting the agent
+forgets every conversation.
+"""
+
+import time
+from dataclasses import dataclass, field
+
+IDLE_SECONDS = 30 * 60
+MAX_TURNS = 20
+
+
+@dataclass
+class Conversation:
+    site: str
+    context_id: str
+    domains: tuple                                    # the site's key's domains
+    data: dict = field(default_factory=dict)
+    messages: list = field(default_factory=list)      # the brain's own record (9-3)
+    turns: int = 0                                    # messages received
+    asked: dict = field(default_factory=dict)         # task id -> times the agent asked back in that task
+    last: float = 0.0
+
+    def take(self, data: dict) -> None:
+        """Add a message's context data; a field given again replaces the old value. With one domain on the key,
+        that domain is the conversation's when the site names none."""
+        self.data.update(data)
+        if "domain" not in self.data and len(self.domains) == 1:
+            self.data["domain"] = self.domains[0]
+        self.turns += 1
+
+
+class Conversations:
+    def __init__(self, idle_seconds: float = IDLE_SECONDS, clock=time.monotonic):
+        self.idle_seconds = idle_seconds
+        self.clock = clock
+        self.by_key: dict = {}
+
+    def get(self, site: str, context_id: str, domains) -> Conversation:
+        """The site's conversation of this contextId (a new one if none, or if it was idle too long)."""
+        now = self.clock()
+        for key in [k for k, c in self.by_key.items() if now - c.last > self.idle_seconds]:
+            del self.by_key[key]
+        conv = self.by_key.get((site, context_id))
+        if conv is None:
+            conv = self.by_key[(site, context_id)] = Conversation(site, context_id, tuple(domains))
+        conv.last = now
+        return conv
+
+    def __len__(self) -> int:
+        return len(self.by_key)
