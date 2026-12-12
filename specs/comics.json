@@ -1,0 +1,15 @@
+{
+  "version": "1",
+  "source": "추천_후처리_요구사항_comics.xlsx (회신) + 규칙 4는 12-12 결정 (하네스 설계서 6.6절)",
+  "list_length": 20,
+  "exclude_purchased": true,
+  "rules": [
+    {"name": "좋아한 작가 올리기", "relation": "author", "compare_to": "purchased", "action": "boost", "level": "weak"},
+    {"name": "좋아한 그림 작가 올리기", "relation": "artist", "compare_to": "purchased", "action": "boost",
+     "level": "weak"},
+    {"name": "본 만화와 같은 작품 빼기", "relation": "title_group", "compare_to": "purchased", "action": "exclude"},
+    {"name": "보고 있는 만화와 같은 작품 빼기", "relation": "title_group", "compare_to": "viewing",
+     "action": "exclude"},
+    {"name": "같은 작품 1개만", "relation": "title_group", "compare_to": "list", "action": "limit", "max": 1}
+  ]
+}

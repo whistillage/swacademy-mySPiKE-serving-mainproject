@@ -1,0 +1,37 @@
+{
+  "version": "1",
+  "source": "추천_후처리_요구사항_interior_room_v4b.xlsx (회신) + interior팀 답과 12-12 결정 (하네스 설계서 6.6절). 천 소품 목록은 초안 (팀 확인 전). 숨은 상품 제한은 점수 비율 예외 없이 (8-7-6 결정). levels: room 기타 4에 따라 strong만 3배 (8-7-6 결정)",
+  "list_length": 10,
+  "exclude_purchased": true,
+  "rows": {
+    "relation": "shop_category",
+    "size": 6
+  },
+  "levels": {
+    "strong": 1.5,
+    "very_strong": 3.6
+  },
+  "rules": [
+    {"name": "보고 있는 카테고리 빼기", "relation": "shop_category", "compare_to": "viewing", "action": "exclude"},
+    {"name": "보고 있는 상품의 짝만 남기기", "relation": "shop_category", "compare_to": "linked", "link": {"relation": "complements", "from": "viewing", "mode": "pair", "direction": "forward"}, "action": "keep"},
+    {"name": "보고 있는 상품과 스타일 같으면 올리기", "relation": "has_style", "compare_to": "viewing", "action": "boost", "level": "weak"},
+    {"name": "보고 있는 상품과 색 같으면 올리기", "relation": "has_color", "compare_to": "linked", "link": {"relation": "shade_of", "from": "viewing", "mode": "family"}, "action": "boost", "level": "weak", "scale": "share_larger"},
+    {"name": "보고 있는 상품과 마감 같으면 올리기", "relation": "has_finish", "compare_to": "viewing", "action": "boost", "level": "weak"},
+    {"name": "보고 있는 상품과 소재 같으면 올리기", "relation": "made_of", "compare_to": "viewing", "action": "boost", "level": "weak"},
+    {"name": "산 카테고리 내리기", "relation": "shop_category", "compare_to": "purchased", "action": "penalize", "level": "strong"},
+    {"name": "산 카테고리의 짝 올리기", "relation": "shop_category", "compare_to": "linked", "link": {"relation": "complements", "from": "purchased", "mode": "pair", "direction": "forward"}, "action": "boost", "level": "strong"},
+    {"name": "사진 스타일 올리기", "relation": "has_style", "compare_to": "request", "input": "photo_style", "action": "boost", "level": "medium", "query_scale": 2, "skip_items": {"relation": "shop_category", "values": ["category:Quilt_Sets", "category:Comforter_Sets", "category:Duvet_Cover_Sets", "category:Throws", "category:Throw_Pillow_Covers", "category:Curtains"]}},
+    {"name": "사진 색 올리기", "relation": "has_color", "compare_to": "linked", "input": "photo_color", "link": {"relation": "shade_of", "from": "request", "mode": "family"}, "action": "boost", "level": "medium", "scale": "share", "query_scale": 2, "skip_items": {"relation": "shop_category", "values": ["category:Quilt_Sets", "category:Comforter_Sets", "category:Duvet_Cover_Sets", "category:Throws", "category:Throw_Pillow_Covers", "category:Curtains"]}},
+    {"name": "사진 마감 올리기", "relation": "has_finish", "compare_to": "request", "input": "photo_finish", "action": "boost", "level": "weak", "query_scale": 2, "skip_items": {"relation": "shop_category", "values": ["category:Quilt_Sets", "category:Comforter_Sets", "category:Duvet_Cover_Sets", "category:Throws", "category:Throw_Pillow_Covers", "category:Curtains"]}},
+    {"name": "사진 소재 올리기", "relation": "made_of", "compare_to": "request", "input": "photo_material", "action": "boost", "level": "weak", "query_scale": 2, "skip_items": {"relation": "shop_category", "values": ["category:Quilt_Sets", "category:Comforter_Sets", "category:Duvet_Cover_Sets", "category:Throws", "category:Throw_Pillow_Covers", "category:Curtains"]}},
+    {"name": "방 사진 속 가구의 짝 카테고리 올리기", "relation": "shop_category", "compare_to": "linked", "input": "photo_category", "link": {"relation": "complements_top3", "from": "request", "mode": "pair", "direction": "forward"}, "action": "boost", "level": "weak", "query_scale": 2},
+    {"name": "카테고리당 3개까지", "relation": "shop_category", "compare_to": "list", "action": "limit", "max": 3},
+    {"name": "브랜드당 2개까지", "relation": "by_brand", "compare_to": "list", "action": "limit", "max": 2, "fill": 2},
+    {"name": "추천 제외 상품 빼기", "relation": "recommendable", "compare_to": "fixed", "values": ["false"], "action": "exclude"},
+    {"name": "같은 상품 변형 하나만", "relation": "variant_group", "compare_to": "list", "action": "limit", "max": 1},
+    {"name": "숨은 상품 2개까지", "relation": "hidden", "compare_to": "list", "action": "limit", "max": 2, "fill": 1},
+    {"name": "원하는 사진 속 가구와 같은 카테고리 올리기", "relation": "shop_category", "compare_to": "request", "input": "wish_category", "action": "boost", "level": "weak", "query_scale": 2},
+    {"name": "원하는 사진 속 가구와 카테고리·마감 같으면 올리기", "relation": "category_finish", "compare_to": "request", "input": "wish_category_finish", "action": "boost", "level": "weak", "query_scale": 2},
+    {"name": "원하는 사진 속 가구와 카테고리·소재 같으면 올리기", "relation": "category_material", "compare_to": "request", "input": "wish_category_material", "action": "boost", "level": "weak", "query_scale": 2}
+  ]
+}

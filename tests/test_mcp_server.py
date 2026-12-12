@@ -84,11 +84,28 @@ def test_the_config_keys_reach_the_harness(domains, files):
 
 
 def test_the_repository_config():
-    """Paths start at the repository root, where mcp_server.py is."""
+    """Paths start at the repository root, where mcp_server.py is; the five domains, each with its spec and
+    attribute file (in this repository), the interior ones with their row order file."""
     assert ROOT == Path(mcp_server.__file__).resolve().parent
-    [entry] = read_config()
-    assert entry.name == "interior_dining" and entry.spec is None
-    assert entry.bundle == ROOT / "../mySPiKE/data/interior_dining_v4b/train/20261206-074617_spike/export"
+    entries = {e.name: e for e in read_config()}
+    assert sorted(entries) == ["comics", "interior_dining", "interior_room", "supplement", "wine"]
+    for name, e in entries.items():
+        assert e.spec == ROOT / "specs" / f"{name}.json" and e.spec.is_file()
+        assert e.attributes == ROOT / "attributes" / f"{name}.csv" and e.attributes.is_file()
+        assert (e.row_order is not None) == name.startswith("interior")
+    assert entries["interior_dining"].bundle == ROOT / "../mySPiKE/data/interior_dining_v3/train/20261202-161604_spike/export"
+    assert entries["interior_room"].photo_spread == 0.736
+    assert all(e.photo_spread is None for name, e in entries.items() if name != "interior_room")
+
+
+def test_the_repository_specs_load():
+    """Every domain of configs/serve.json loads (bundle, attribute file, row order file, spec), where the bundles
+    are (they are not in this repository)."""
+    entries = read_config()
+    if not all(e.bundle.is_dir() for e in entries):
+        pytest.skip("the serving bundles are not on this machine")
+    loaded, failures = load_domains(entries)
+    assert failures == [] and sorted(loaded) == sorted(e.name for e in entries)
 
 
 BAD = [

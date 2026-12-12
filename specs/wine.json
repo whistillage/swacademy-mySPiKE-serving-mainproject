@@ -1,0 +1,15 @@
+{
+  "version": "1",
+  "source": "추천_후처리_요구사항_wine.xlsx (회신) (하네스 설계서 6.6절)",
+  "list_length": 5,
+  "exclude_purchased": true,
+  "rules": [
+    {"name": "같은 주 품종 2개까지", "relation": "primary_grape", "compare_to": "list", "action": "limit", "max": 2},
+    {"name": "같은 국가 3개까지", "relation": "wn:producedInCountry", "compare_to": "list", "action": "limit",
+     "max": 3},
+    {"name": "같은 산지 2개까지", "relation": "wn:producedInRegion", "compare_to": "list", "action": "limit",
+     "max": 2},
+    {"name": "평점 5건 미만 빼기", "relation": "few_ratings", "compare_to": "fixed", "values": ["under_5"],
+     "action": "exclude"}
+  ]
+}

@@ -1,5 +1,16 @@
 {
   "domains": {
-    "interior_dining": {"bundle": "../mySPiKE/data/interior_dining_v4b/train/20261206-074617_spike/export"}
+    "comics": {"bundle": "../mySPiKE/data/comics_v1/train/20261211-155524_spike/export",
+               "spec": "specs/comics.json", "attributes": "attributes/comics.csv"},
+    "interior_dining": {"bundle": "../mySPiKE/data/interior_dining_v3/train/20261202-161604_spike/export",
+                        "spec": "specs/interior_dining.json", "attributes": "attributes/interior_dining.csv",
+                        "row_order": "attributes/interior_dining_rows.csv"},
+    "interior_room": {"bundle": "../mySPiKE/data/interior_room_v4b_mu3/train/20261209-170656_spike-ar007/export",
+                      "spec": "specs/interior_room.json", "attributes": "attributes/interior_room.csv",
+                      "row_order": "attributes/interior_room_rows.csv", "photo_spread": 0.736},
+    "supplement": {"bundle": "../mySPiKE/data/supplement_v2/train/20261208-212522_spike/export",
+                   "spec": "specs/supplement.json", "attributes": "attributes/supplement.csv"},
+    "wine": {"bundle": "../mySPiKE/data/wine_v1/train/20261210-153308_spike/export",
+             "spec": "specs/wine.json", "attributes": "attributes/wine.csv"}
   }
 }
