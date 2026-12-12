@@ -1,6 +1,8 @@
-"""The MCP server (MCP server design): the harness as MCP tools, over stdio.
+"""The MCP server (MCP server design): the harness as MCP tools, over stdio or HTTP.
 
     .venv/bin/python mcp_server.py [--config configs/serve.json]
+    .venv/bin/python mcp_server.py --transport http [--host 127.0.0.1] [--port 9301] [--keys configs/keys.json]
+                                   [--allow-host NAME ...]
 
 On start it loads every domain of the settings file (serving/config.py): each bundle is checked (harness design 2.2,
 the self-check included), then its rule-only attribute file and row order file (5.2, 4.8) and its spec (6.4). A
@@ -10,7 +12,18 @@ read once: restart the server to apply a change.
 Three tools (MCP server design chapter 3): recommend (a list, or rows), score_items (a service's candidates scored,
 no rules) and list_domains. No tool shows or changes a spec. stdout carries the MCP messages, so every log line goes to stderr.
 
-Exit codes (when it does not start): 2 the settings file has mistakes, 3 no domain could be loaded.
+stdio (5.2) needs no key and may use every loaded domain. HTTP (5.3) is MCP's Streamable HTTP at /mcp: every request
+must carry a site's key (Authorization: Bearer, serving/keys.py, 5.4), or it gets HTTP 401 before any tool runs, and
+a key may use only its own domains. The SDK checks the Host header (against DNS rebinding): 127.0.0.1, localhost and
+[::1] are allowed, --allow-host adds a name (e.g. host.docker.internal for the sites' docker containers).
+
+For the demo (decided in 9-1): docker runs inside WSL, so a container cannot reach 127.0.0.1 there. The server runs
+with --host 0.0.0.0 --allow-host host.docker.internal, and each site container calls
+http://host.docker.internal:9301/mcp, with extra_hosts "host.docker.internal:host-gateway" in its compose file.
+WSL's default (NAT) network keeps the port off other computers; the key is required in any case.
+
+Exit codes (when it does not start): 2 the settings file has mistakes, 3 no domain could be loaded, 4 the key file
+(HTTP only) is missing or has mistakes.
 """
 
 import argparse
@@ -21,15 +34,23 @@ import sys
 from typing import Annotated, Literal
 
 from mcp.server import MCPServer
+from mcp.server.auth.provider import AccessToken
+from mcp.server.auth.settings import AuthSettings
+from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import BaseModel, Field
 
 from serving.config import DEFAULT_CONFIG, ConfigError, load_domains, read_config
+from serving.keys import DEFAULT_KEYS, Keys, KeysError, key_prefix, read_keys
 from serving.recommender import MAX_CANDIDATES, MAX_N, Recommender, RequestError
 from serving.request import MAX_USER_ITEMS
 
 log = logging.getLogger("mcp_server")
+
+DEFAULT_PORT = 9301
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 
 INSTRUCTIONS = """\
 SPiKE 추천 서버. 도메인(쇼핑몰 분야)마다 학습된 추천 모델과 그 도메인의 후처리 규칙으로 추천 상품 목록을 만들고
@@ -83,6 +104,7 @@ class Recommendation(BaseModel):
 
 class Score(BaseModel):
     item_id: str = Field(description="후보 상품 ID")
+    name: str | None = Field(description="상품 이름. 묶음에 없는 후보는 null")
     score: float | None = Field(description="모델 점수. 묶음에 없는 후보는 null")
     score01: float | None = Field(description="이 후보들 안에서 0 ~ 1로 바꾼 점수 (모두 같으면 0.5). 묶음에 없는 후보는 null")
 
@@ -134,13 +156,46 @@ def structured(model: BaseModel, drop: tuple = ()) -> CallToolResult:
                           structured_content=data)
 
 
-def build_server(domains: dict) -> MCPServer:
-    """An MCP server with the three tools over the loaded domains ({name: Recommender})."""
-    server = MCPServer("mySPiKE-serving", instructions=INSTRUCTIONS)
+class KeyVerifier:
+    """The site keys as the SDK's token check (MCP server design 5.4): the key's site is the client, its domains are
+    the scopes. A request without a right key gets HTTP 401 from the SDK."""
 
-    def recommender(domain: str) -> Recommender:
+    def __init__(self, keys: Keys):
+        self.keys = keys
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        site = self.keys.find(token)
+        if site is None:
+            log.warning("맞지 않는 키라 막았습니다 (%s)", key_prefix(token))
+            return None
+        return AccessToken(token=token, client_id=site.site, scopes=list(site.domains))
+
+
+def build_server(domains: dict, keys: Keys | None = None) -> MCPServer:
+    """An MCP server with the three tools over the loaded domains ({name: Recommender}). With keys (HTTP), every
+    request needs a site's key and may use only that key's domains; without (stdio, in-process), every domain."""
+    auth = {} if keys is None else {
+        "token_verifier": KeyVerifier(keys),
+        # the SDK wants an issuer, though no one issues tokens here (no OAuth routes are made without a provider)
+        "auth": AuthSettings(issuer_url="http://127.0.0.1", resource_server_url=None)}
+    server = MCPServer("mySPiKE-serving", instructions=INSTRUCTIONS, **auth)
+
+    def allowed(ctx: Context) -> list | None:
+        """The domains this request may use: None for all (no keys), else its key's (none if it came without one)."""
+        if keys is None:
+            return None
+        request = ctx.request_context.request
+        user = None if request is None else request.scope.get("user")
+        token = getattr(user, "access_token", None)
+        return [] if token is None else list(token.scopes)
+
+    def recommender(domain: str, ctx: Context) -> Recommender:
+        mine = allowed(ctx)
+        if mine is not None and domain not in mine:            # before the loaded check: no other domain is shown
+            raise ToolError(f"이 키로 쓸 수 없는 도메인입니다: {domain!r}. 이 키의 도메인: {', '.join(mine) or '없음'}")
         if domain not in domains:
-            raise ToolError(f"모르는 도메인입니다: {domain!r}. 올라와 있는 도메인: {', '.join(domains)}")
+            shown = [d for d in domains if mine is None or d in mine]
+            raise ToolError(f"모르는 도메인입니다: {domain!r}. 올라와 있는 도메인: {', '.join(shown) or '없음'}")
         return domains[domain]
 
     def tool(fn):
@@ -148,8 +203,10 @@ def build_server(domains: dict) -> MCPServer:
         server.add_tool(fn, description=inspect.cleandoc(fn.__doc__), annotations=READ_ONLY)
         return fn
 
+    # every tool takes the request (ctx, filled in by the SDK, not part of the input schema) for its key's domains
     @tool
     def recommend(
+        ctx: Context,
         domain: Annotated[str, Field(description="도메인 이름 (list_domains의 domain). 예: interior_dining")],
         user_id: UserId = None,
         user_items: UserItems = None,
@@ -177,7 +234,7 @@ def build_server(domains: dict) -> MCPServer:
         묶음에 없는 상품이나 모르는 입력값처럼 무시하거나 대신한 것은 warnings에 적힌다.
         """
         try:
-            result = recommender(domain).recommend(
+            result = recommender(domain, ctx).recommend(
                 user_id, n, user_items=user_items, user_item_weights=user_item_weights, query_vector=query_vector,
                 vector_model=vector_model, viewing_item=viewing_item, inputs=inputs, layout=layout)
         except RequestError as e:
@@ -187,6 +244,7 @@ def build_server(domains: dict) -> MCPServer:
 
     @tool
     def score_items(
+        ctx: Context,
         domain: Annotated[str, Field(description="도메인 이름 (list_domains의 domain)")],
         candidates: Annotated[list[str], Field(description=f"점수를 매길 상품 ID, 1 ~ {MAX_CANDIDATES:,}개")],
         user_id: UserId = None,
@@ -201,10 +259,10 @@ def build_server(domains: dict) -> MCPServer:
         서비스가 자기 후보 목록(예: 카탈로그 정렬, 비슷한 상품)에 SPiKE 점수를 섞을 때 쓴다. 후처리 규칙과 산 상품
         빼기는 적용하지 않는다. 기준(user_id, user_items, query_vector, viewing_item)은 recommend와 같다.
         score는 모델 점수, score01은 이 후보들 안에서 0 ~ 1로 바꾼 값이다 (모두 같으면 0.5). 둘 다 순서를 정하는
-        값일 뿐 확률이 아니고, 다른 요청의 값과 비교하면 안 된다. 묶음에 없는 후보는 null이다.
+        값일 뿐 확률이 아니고, 다른 요청의 값과 비교하면 안 된다. 묶음에 없는 후보는 이름과 점수가 null이다.
         """
         try:
-            result = recommender(domain).score_items(
+            result = recommender(domain, ctx).score_items(
                 candidates, user_id=user_id, user_items=user_items, user_item_weights=user_item_weights,
                 query_vector=query_vector, vector_model=vector_model, viewing_item=viewing_item)
         except RequestError as e:
@@ -212,15 +270,18 @@ def build_server(domains: dict) -> MCPServer:
         return Scores(domain=domain, **result)
 
     @tool
-    def list_domains() -> DomainList:
+    def list_domains(ctx: Context) -> DomainList:
         """추천할 수 있는 도메인과 각 도메인의 정보를 돌려준다.
 
         recommend나 score_items를 부르기 전에, 도메인 이름과 그 도메인이 받는 사용자 입력값(inputs), 줄 모드(rows),
         사진 벡터의 길이(dim)를 알고 싶을 때 부른다. 데이터·모델·명세·속성 파일 버전과 사용자·상품 수, 기본 목록
-        길이도 있다.
+        길이도 있다. 접근 키로 부르면 그 키로 쓸 수 있는 도메인만 나온다.
         """
+        mine = allowed(ctx)
         out = []
         for name, r in domains.items():
+            if mine is not None and name not in mine:
+                continue
             rows = r.spec.rows
             out.append(Domain(
                 domain=name, dataset=r.bundle.dataset, model_version=r.bundle.model_version, spec_version=r.spec.label,
@@ -233,20 +294,49 @@ def build_server(domains: dict) -> MCPServer:
     return server
 
 
+def host_name(text: str) -> str:
+    """An --allow-host value: a host name or address, without a port or scheme."""
+    if not text or any(c in text for c in ":/ *") or text != text.strip():
+        raise argparse.ArgumentTypeError(f"포트나 http:// 없이 이름만 적어 주세요: {text!r}")
+    return text
+
+
 def parse_args(argv=None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="the MCP server over stdio")
+    p = argparse.ArgumentParser(description="the MCP server, over stdio (default) or HTTP")
     p.add_argument("--config", default=DEFAULT_CONFIG, help="settings file (default: configs/serve.json)")
+    p.add_argument("--transport", choices=("stdio", "http"), default="stdio", help="default: stdio")
+    p.add_argument("--host", default="127.0.0.1", help="HTTP: the address to listen on (default: 127.0.0.1, this "
+                                                       "computer only)")
+    p.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"HTTP: the port (default: {DEFAULT_PORT})")
+    p.add_argument("--keys", default=DEFAULT_KEYS, help="HTTP: the key file (default: configs/keys.json)")
+    p.add_argument("--allow-host", action="append", default=[], type=host_name, metavar="NAME",
+                   help="HTTP: another name requests may call the server by (the Host header), e.g. "
+                        "host.docker.internal. 127.0.0.1, localhost and [::1] always may. Repeatable")
     return p.parse_args(argv)
 
 
+def transport_security(extra_hosts: list) -> TransportSecuritySettings:
+    """The SDK's Host and Origin check (against DNS rebinding), on for every HTTP server, with any port."""
+    hosts = [*LOCAL_HOSTS, *extra_hosts]
+    return TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=[f"{h}:*" for h in hosts],
+                                     allowed_origins=[f"http://{h}:*" for h in hosts])
+
+
 def start(argv=None) -> MCPServer | int:
-    """Load the domains and build the server, or the exit code when it cannot start."""
+    """Load the domains (and for HTTP the keys) and build the server, or the exit code when it cannot start."""
     a = parse_args(argv)
     try:
         entries = read_config(a.config)
     except ConfigError as e:
         log.error("%s", e)
         return 2
+    keys = None
+    if a.transport == "http":
+        try:
+            keys = read_keys(a.keys)
+        except KeysError as e:
+            log.error("%s", e)
+            return 4
     domains, failures = load_domains(entries)
     for f in failures:
         log.warning("도메인 %s를 올리지 못했습니다: %s", f.name, f.reason)
@@ -256,15 +346,27 @@ def start(argv=None) -> MCPServer | int:
     for name, r in domains.items():
         log.info("도메인 %s: %s / %s, 명세 %s, 속성 파일 %s", name, r.bundle.dataset, r.bundle.model_version,
                  r.spec.label, r.attributes_version or "none")
-    return build_server(domains)
+    for s in [] if keys is None else keys.sites:
+        log.info("키 %s (%s): %s", s.site, key_prefix(s.key), ", ".join(s.domains))
+        missing = [d for d in s.domains if d not in domains]
+        if missing:
+            log.warning("키 %s의 도메인 중 올라오지 않은 것: %s", s.site, ", ".join(missing))
+    return build_server(domains, keys)
 
 
 def main(argv=None) -> int:
     logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    a = parse_args(argv)
     server = start(argv)
     if isinstance(server, int):
         return server
-    server.run("stdio")
+    if a.transport == "stdio":
+        server.run("stdio")
+    else:
+        log.info("HTTP로 받습니다: http://%s:%d/mcp (Host 허용: %s)", a.host, a.port,
+                 ", ".join([*LOCAL_HOSTS, *a.allow_host]))
+        server.run("streamable-http", host=a.host, port=a.port, json_response=True,
+                   transport_security=transport_security(a.allow_host))
     return 0
 
 

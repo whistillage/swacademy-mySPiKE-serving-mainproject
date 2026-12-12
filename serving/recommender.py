@@ -439,7 +439,8 @@ class Recommender:
         def score01(s: float) -> float:
             return 0.5 if high == low else round((s - low) / (high - low), 6)
 
-        items = [{"item_id": c, "score": None if r is None else round(scores[r], 6),
+        items = [{"item_id": c, "name": None if r is None else b.item_names[r],
+                  "score": None if r is None else round(scores[r], 6),
                   "score01": None if r is None else score01(scores[r])} for c, r in zip(candidates, rows)]
         warnings = list(basis.warnings)
         missing = list(dict.fromkeys(c for c, r in zip(candidates, rows) if r is None))

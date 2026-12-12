@@ -1,19 +1,27 @@
 """serving/config.py and mcp_server.py (MCP server design) on the tiny bundle of fake_bundle.py, through an MCP
-client: in-process for most tests, over a real stdio subprocess for one."""
+client: in-process for most tests, over a real stdio subprocess for one. HTTP with the site keys (5.3, 5.4): the app
+in-process through httpx2's ASGI transport, and a real HTTP subprocess for one test."""
 
 import json
 import logging
+import os
+import socket
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import anyio
+import httpx2
 import pytest
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters
+from mcp.client.streamable_http import streamable_http_client
 
 import mcp_server
 from fake_bundle import MODEL_VERSION, write_bundle
 from serving.config import ROOT, ConfigError, DomainEntry, load_domains, read_config
+from serving.keys import Keys, SiteKey, new_key, write_keys
 from test_attributes import ATTRIBUTES
 
 SPEC = {"version": "7", "list_length": 3, "rules": [
@@ -185,6 +193,8 @@ def test_the_tools(domains):
     assert list(score.input_schema["properties"]) == ["domain", "candidates", *basis]
     assert list(score.output_schema["properties"]) == ["domain", "dataset", "model_version", "basis", "items",
                                                        "warnings"]
+    assert list(score.output_schema["$defs"]["Score"]["properties"]) == ["item_id", "name", "score", "score01"]
+    assert tools["list_domains"].input_schema["properties"] == {}            # the request (ctx) is not an input
     assert all(t.annotations.read_only_hint and t.output_schema for t in tools.values())
     assert all("\n " not in t.description and t.description == t.description.strip() for t in tools.values())
 
@@ -248,8 +258,9 @@ def test_score_items(domains):
     assert not r.is_error and json.loads(r.content[0].text) == r.structured_content
     assert r.structured_content == {
         "domain": "toy", "dataset": "toy_v1", "model_version": MODEL_VERSION, "basis": "user_id",
-        "items": [{"item_id": "0I3", "score": 0.0, "score01": 0.0}, {"item_id": "9X9", "score": None, "score01": None},
-                  {"item_id": "0I0", "score": 3.0, "score01": 1.0}],
+        "items": [{"item_id": "0I3", "name": "Item 3", "score": 0.0, "score01": 0.0},
+                  {"item_id": "9X9", "name": None, "score": None, "score01": None},
+                  {"item_id": "0I0", "name": "Item 0, red", "score": 3.0, "score01": 1.0}],
         "warnings": ["묶음에 없는 후보라 점수가 없습니다 (1개): 9X9"]}
     r = call(domains, "score_items", {"domain": "full", "candidates": ["0I3", "0I0"], **PHOTO})   # no rules, no bought
     assert r.structured_content["basis"] == "query_vector"
@@ -328,3 +339,215 @@ def test_over_stdio(files):
             return await c.call_tool("recommend", {"domain": "toy", "user_id": "U3", "n": 2})
     r = anyio.run(go)
     assert [it["item_id"] for it in r.structured_content["items"]] == ["0I0", "0I2"]
+
+
+# ---------------------------------------------------------------- HTTP and the site keys (5.3, 5.4)
+
+KEY_A, KEY_B = new_key("site_a"), new_key("site_b")
+# site_a may use toy and full; site_b toy_spec and a domain that is not loaded
+KEYS = Keys([SiteKey("site_a", KEY_A, ("toy", "full")), SiteKey("site_b", KEY_B, ("toy_spec", "gone"))])
+LOCAL = "127.0.0.1:9301"
+
+
+def http_app(domains, allow_hosts=()):
+    """The HTTP app as mcp_server.main runs it, for the in-process tests."""
+    server = mcp_server.build_server(domains, KEYS)
+    app = server.streamable_http_app(json_response=True, transport_security=mcp_server.transport_security(allow_hosts))
+    return app
+
+
+def over_http(domains, key, fn):
+    """fn(client) with an MCP client calling the HTTP app in-process with `key`."""
+    app = http_app(domains)
+
+    async def go():
+        async with app.router.lifespan_context(app), httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app), base_url=f"http://{LOCAL}",
+                headers={"Authorization": f"Bearer {key}"}) as http:
+            async with Client(streamable_http_client(f"http://{LOCAL}/mcp", http_client=http)) as client:
+                return await fn(client)
+    return anyio.run(go)
+
+
+INITIALIZE = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+    "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}}
+
+
+def raw_post(domains, headers: dict, allow_hosts=()) -> httpx2.Response:
+    """One plain HTTP POST of an MCP request (initialize, which opens a session) to the in-process app."""
+    app = http_app(domains, allow_hosts)
+
+    async def go():
+        async with app.router.lifespan_context(app), httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app), base_url=f"http://{LOCAL}") as http:
+            return await http.post("/mcp", json=INITIALIZE,
+                                   headers={"Accept": "application/json, text/event-stream", **headers})
+    return anyio.run(go)
+
+
+@pytest.mark.parametrize("headers", [
+    {},                                                                    # no key
+    {"Authorization": f"Bearer {new_key('site_a')}"},                    # a key of the right form, not in the file
+    {"Authorization": "Bearer spk_site_a_short"},
+    {"Authorization": KEY_A},                                             # without "Bearer "
+    {"Authorization": f"Basic {KEY_A}"},
+])
+def test_http_needs_a_key(domains, headers):
+    r = raw_post(domains, headers)
+    assert r.status_code == 401 and r.json()["error"] == "invalid_token"
+    assert r.headers["www-authenticate"].startswith("Bearer ")
+
+
+def test_http_with_a_key(domains):
+    r = raw_post(domains, {"Authorization": f"Bearer {KEY_A}"})
+    assert r.status_code == 200, r.text
+    assert r.json()["result"]["serverInfo"]["name"] == "mySPiKE-serving" and r.headers["mcp-session-id"]
+
+
+def test_http_a_session_is_its_keys(domains):
+    """A session opened with one key cannot be used with another (the SDK answers as if it did not exist)."""
+    app = http_app(domains)
+    accept = {"Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-06-18"}
+    call_toy = {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {"name": "recommend", "arguments": {"domain": "toy", "user_id": "U0", "n": 1}}}
+
+    async def go():
+        async with app.router.lifespan_context(app), httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app), base_url=f"http://{LOCAL}") as http:
+            opened = await http.post("/mcp", json=INITIALIZE, headers={**accept, "Authorization": f"Bearer {KEY_A}"})
+            session = {**accept, "mcp-session-id": opened.headers["mcp-session-id"]}
+            await http.post("/mcp", json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+                            headers={**session, "Authorization": f"Bearer {KEY_A}"})
+            mine = await http.post("/mcp", json=call_toy, headers={**session, "Authorization": f"Bearer {KEY_A}"})
+            other = await http.post("/mcp", json=call_toy, headers={**session, "Authorization": f"Bearer {KEY_B}"})
+            return mine, other
+    mine, other = anyio.run(go)
+    assert mine.status_code == 200 and not mine.json()["result"]["isError"]
+    assert other.status_code == 404 and "Session not found" in other.text
+
+
+def test_http_checks_the_host(domains):
+    """Only the local names, and the names given with --allow-host, may be in the Host header (DNS rebinding)."""
+    key = {"Authorization": f"Bearer {KEY_A}"}
+    assert raw_post(domains, {**key, "Host": "evil.example:9301"}).status_code == 421
+    assert raw_post(domains, {**key, "Host": "host.docker.internal:9301"}).status_code == 421
+    assert raw_post(domains, {**key, "Host": "host.docker.internal:9301"},
+                    ["host.docker.internal"]).status_code == 200
+    assert raw_post(domains, {**key, "Host": "localhost:9301"}).status_code == 200
+    assert raw_post(domains, {**key, "Origin": "http://evil.example"}).status_code == 403
+
+
+def test_http_answers_as_in_process(domains):
+    async def calls(c):
+        return [await c.call_tool("recommend", {"domain": "toy", "user_id": "U0", "n": 5}),
+                await c.call_tool("recommend", {"domain": "full", "user_id": "U1", "viewing_item": "0I0",
+                                                "layout": "rows"}),
+                await c.call_tool("score_items", {"domain": "toy", "user_id": "U0", "candidates": ["0I3", "9X9"]})]
+    over = over_http(domains, KEY_A, calls)
+    assert [r.structured_content for r in over] == [
+        call(domains, "recommend", {"domain": "toy", "user_id": "U0", "n": 5}).structured_content,
+        call(domains, "recommend", {"domain": "full", "user_id": "U1", "viewing_item": "0I0",
+                                    "layout": "rows"}).structured_content,
+        call(domains, "score_items", {"domain": "toy", "user_id": "U0", "candidates": ["0I3", "9X9"]}).structured_content]
+    assert [it["name"] for it in over[2].structured_content["items"]] == ["Item 3", None]
+
+
+@pytest.mark.parametrize("key, args, message", [
+    (KEY_A, {"domain": "toy_spec", "user_id": "U0"}, "이 키로 쓸 수 없는 도메인입니다: 'toy_spec'. 이 키의 도메인: toy, full"),
+    (KEY_A, {"domain": "room", "user_id": "U0"}, "이 키로 쓸 수 없는 도메인입니다: 'room'. 이 키의 도메인: toy, full"),
+    (KEY_B, {"domain": "toy", "user_id": "U0"}, "이 키로 쓸 수 없는 도메인입니다: 'toy'. 이 키의 도메인: toy_spec, gone"),
+    (KEY_B, {"domain": "gone", "user_id": "U0"}, "모르는 도메인입니다: 'gone'. 올라와 있는 도메인: toy_spec"),
+])
+def test_http_only_the_keys_domains(domains, key, args, message):
+    """Another domain is refused before the loaded check, so a key learns nothing of the other sites' domains."""
+    async def calls(c):
+        return [await c.call_tool("recommend", args),
+                await c.call_tool("score_items", {**args, "candidates": ["0I0"]})]
+    for r in over_http(domains, key, calls):
+        assert r.is_error and r.content[0].text.endswith(message), r.content[0].text
+
+
+def test_http_list_domains(domains):
+    async def names(c):
+        return [d["domain"] for d in (await c.call_tool("list_domains", {})).structured_content["domains"]]
+    assert over_http(domains, KEY_A, names) == ["toy", "full"]
+    assert over_http(domains, KEY_B, names) == ["toy_spec"]
+
+
+def test_keys_without_http_give_no_domain(domains):
+    """A server built with keys but called with no HTTP request (no key) may use nothing."""
+    server = mcp_server.build_server(domains, KEYS)
+    r = run(server, lambda c: c.call_tool("recommend", {"domain": "toy", "user_id": "U0"}))
+    assert r.is_error and "이 키로 쓸 수 없는 도메인입니다: 'toy'. 이 키의 도메인: 없음" in r.content[0].text
+    r = run(server, lambda c: c.call_tool("list_domains", {}))
+    assert r.structured_content == {"domains": []}
+
+
+def test_start_http(files, caplog, tmp_path):
+    caplog.set_level(logging.INFO)
+    good = write_config(files, {"toy": {"bundle": str(files / "b")}})
+    http = ["--config", str(good), "--transport", "http"]
+    assert mcp_server.start([*http, "--keys", str(tmp_path / "none.json")]) == 4
+    assert "키 파일을 읽을 수 없습니다" in caplog.text
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps({"keys": {"site_a": {"key": KEY_B, "domains": ["toy"]}}}), encoding="utf-8")
+    assert mcp_server.start([*http, "--keys", str(bad)]) == 4
+    assert "site_a.key: 다른 사이트의 키입니다 (spk_site_b_…)" in caplog.text and KEY_B not in caplog.text
+    assert mcp_server.start(["--config", str(files / "none.json"), "--transport", "http",
+                             "--keys", str(bad)]) == 2                       # the settings file is read first
+    keys = tmp_path / "keys.json"
+    write_keys(keys, {"keys": {"site_a": {"key": KEY_A, "domains": ["toy", "gone"]}}})
+    caplog.clear()
+    assert isinstance(mcp_server.start([*http, "--keys", str(keys)]), mcp_server.MCPServer)
+    assert "키 site_a (spk_site_a_…): toy, gone" in caplog.text
+    assert "키 site_a의 도메인 중 올라오지 않은 것: gone" in caplog.text and KEY_A not in caplog.text
+    assert isinstance(mcp_server.start(["--config", str(good), "--keys", str(bad)]), mcp_server.MCPServer)  # stdio
+
+
+@pytest.mark.parametrize("name", ["host.docker.internal:9301", "http://x", "", " x", "a b", "*"])
+def test_allow_host_is_a_name(name, capsys):
+    with pytest.raises(SystemExit):
+        mcp_server.parse_args(["--allow-host", name])
+    assert "포트나 http:// 없이 이름만 적어 주세요" in capsys.readouterr().err
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_over_http(files, tmp_path):
+    """The real thing: the server as a subprocess on a free port, called with the SDK's HTTP client."""
+    config = write_config(files, {"toy": {"bundle": str(files / "b")}})
+    keys = tmp_path / "keys.json"
+    write_keys(keys, {"keys": {"site_a": {"key": KEY_A, "domains": ["toy"]}}})
+    assert (keys.stat().st_mode & 0o777) == 0o600 or os.name == "nt"
+    port = free_port()
+    proc = subprocess.Popen([sys.executable, str(ROOT / "mcp_server.py"), "--config", str(config), "--transport",
+                             "http", "--port", str(port), "--keys", str(keys)],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        deadline = time.monotonic() + 60
+        while True:
+            assert proc.poll() is None, proc.stdout.read()
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                break
+            except OSError:
+                assert time.monotonic() < deadline, "the server did not start"
+                time.sleep(0.2)
+
+        async def go(key):
+            async with httpx2.AsyncClient(headers={"Authorization": f"Bearer {key}"}) as http:
+                async with Client(streamable_http_client(f"http://127.0.0.1:{port}/mcp", http_client=http)) as c:
+                    return await c.call_tool("recommend", {"domain": "toy", "user_id": "U3", "n": 2})
+        r = anyio.run(go, KEY_A)
+        assert [it["item_id"] for it in r.structured_content["items"]] == ["0I0", "0I2"]
+        assert httpx2.post(f"http://127.0.0.1:{port}/mcp", json=INITIALIZE,
+                           headers={"Authorization": f"Bearer {KEY_B}"}).status_code == 401
+    finally:
+        proc.terminate()
+        out = proc.communicate(timeout=30)[0]
+    assert KEY_A not in out and KEY_B not in out                             # no key in any log line
+    assert f"HTTP로 받습니다: http://127.0.0.1:{port}/mcp" in out

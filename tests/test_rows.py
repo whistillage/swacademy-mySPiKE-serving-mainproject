@@ -170,11 +170,11 @@ def test_score_items(rec):
                     "action": "exclude"})                               # rules are not used
     r = rec.score_items(["0I3", "0I1", "nope", "0I0", "0I3"], user_id="U0")
     assert r["basis"] == "user_id" and r["dataset"] == "toy_v1"
-    assert r["items"] == [{"item_id": "0I3", "score": 0.0, "score01": 0.0},
-                          {"item_id": "0I1", "score": 2.0, "score01": 0.666667},
-                          {"item_id": "nope", "score": None, "score01": None},
-                          {"item_id": "0I0", "score": 3.0, "score01": 1.0},          # bought, still scored
-                          {"item_id": "0I3", "score": 0.0, "score01": 0.0}]
+    assert r["items"] == [{"item_id": "0I3", "name": "Item 3", "score": 0.0, "score01": 0.0},
+                          {"item_id": "0I1", "name": "Item 1", "score": 2.0, "score01": 0.666667},
+                          {"item_id": "nope", "name": None, "score": None, "score01": None},
+                          {"item_id": "0I0", "name": "Item 0, red", "score": 3.0, "score01": 1.0},   # bought, scored
+                          {"item_id": "0I3", "name": "Item 3", "score": 0.0, "score01": 0.0}]
     assert r["warnings"] == ["묶음에 없는 후보라 점수가 없습니다 (1개): nope"]
 
 
@@ -226,7 +226,10 @@ def test_cli_candidates(folder, capsys):
     assert recommend.main([str(folder), "U0", "--candidates", "0I3,0I1,nope"]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert lines[0].endswith("기준 user_id, 규칙 없음")
-    assert lines[2].split() == ["0I3", "0.000000", "0.000000"] and lines[3].split() == ["0I1", "2.000000", "1.000000"]
+    assert lines[1].split() == ["상품", "ID", "점수", "0~1", "이름"]
+    assert lines[2].split() == ["0I3", "0.000000", "0.000000", "Item", "3"]
+    assert lines[3].split() == ["0I1", "2.000000", "1.000000", "Item", "1"]
     assert lines[4].split() == ["nope", "없음", "없음"] and lines[5].startswith("알림: 묶음에 없는 후보")
     assert recommend.main([str(folder), "--viewing", "0I0", "--candidates", "0I1", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["items"] == [{"item_id": "0I1", "score": 6.0, "score01": 0.5}]
+    assert json.loads(capsys.readouterr().out)["items"] == [{"item_id": "0I1", "name": "Item 1", "score": 6.0,
+                                                             "score01": 0.5}]

@@ -167,9 +167,10 @@ def table(rec: Recommender, a: argparse.Namespace, result: dict) -> str:
 
 def score_table(rec: Recommender, result: dict) -> str:
     lines = [f"{rec.bundle.dataset} / {rec.bundle.model_version}, 기준 {result['basis']}, 규칙 없음",
-             f"{'상품 ID':<10}  {'점수':>8}  {'0~1':>8}"]
+             f"{'상품 ID':<10}  {'점수':>8}  {'0~1':>8}  이름"]
     lines += [f"{it['item_id']:<12}  " + ("      없음        없음" if it["score"] is None
-                                         else f"{it['score']:>10.6f}  {it['score01']:>8.6f}") for it in result["items"]]
+                                         else f"{it['score']:>10.6f}  {it['score01']:>8.6f}  {it['name']}")
+              for it in result["items"]]
     lines += [f"알림: {w}" for w in result["warnings"]]
     return "\n".join(lines)
 

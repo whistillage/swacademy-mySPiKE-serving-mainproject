@@ -6,6 +6,9 @@ __pycache__/
 .venv/
 venv/
 
+# Access keys of the HTTP MCP server (tools/make_key.py); configs/keys.example.json shows the form
+configs/keys.json
+
 # Editors / OS
 .vscode/
 .idea/

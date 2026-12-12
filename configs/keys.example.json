@@ -1,0 +1,8 @@
+{
+  "keys": {
+    "comics": {"key": "spk_comics_<tools/make_key.py가 만든 32글자>", "domains": ["comics"]},
+    "wine": {"key": "spk_wine_<tools/make_key.py가 만든 32글자>", "domains": ["wine"]},
+    "supplement": {"key": "spk_supplement_<tools/make_key.py가 만든 32글자>", "domains": ["supplement"]},
+    "interior": {"key": "spk_interior_<tools/make_key.py가 만든 32글자>", "domains": ["interior_dining", "interior_room"]}
+  }
+}
