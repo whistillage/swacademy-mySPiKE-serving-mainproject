@@ -129,7 +129,9 @@ def test_the_tools(domains):
 def test_recommend(domains):
     r = call(domains, "recommend", {"domain": "toy", "user_id": "U0", "n": 5})
     assert not r.is_error
-    assert r.structured_content == {"domain": "toy", **domains["toy"].recommend("U0", 5)}
+    harness = domains["toy"].recommend("U0", 5)              # basis, viewing_item, warnings: in the tool at 8-7-5
+    assert r.structured_content == {"domain": "toy", **{k: harness[k] for k in mcp_server.Recommendation.model_fields
+                                                        if k != "domain"}}
     assert json.loads(r.content[0].text) == r.structured_content           # the same, as text
     assert [it["item_id"] for it in r.structured_content["items"]] == ["0I1", "0I2", "0I4", "0I5", "0I3"]
     assert r.structured_content["spec_version"] == "none"

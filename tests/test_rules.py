@@ -126,10 +126,18 @@ def test_keep_is_left_out_when_the_purchases_have_no_value(rec, missing):
 
 
 def test_other_rules_when_the_purchases_have_no_value(rec):
-    """No item matches; if_missing exclude still drops the items with no value."""
-    assert rows(run(rec, rule("r", *BOUGHT_A, "exclude"), user="U2")) == [0, 1, 2, 3, 4, 5]
-    assert rows(run(rec, rule("r", *BOUGHT_A, "exclude", if_missing="exclude"), user="U2")) == [0, 1, 2, 3, 5]
-    assert rows(run(rec, rule("r", *BOUGHT_A, "front"), user="U2")) == [0, 1, 2, 3, 4, 5]
+    """U0's item 0 has no brand: no item matches; if_missing exclude still drops the items with no brand."""
+    assert rows(run(rec, rule("r", "by_brand", "purchased", "exclude"))) == [1, 2, 4, 5, 3]
+    assert rows(run(rec, rule("r", "by_brand", "purchased", "exclude", if_missing="exclude"))) == [4]
+    assert rows(run(rec, rule("r", "by_brand", "purchased", "front"))) == [1, 2, 4, 5, 3]
+
+
+@pytest.mark.parametrize("action", ["exclude", "keep", "front", "penalize"])
+def test_purchased_rules_are_left_out_when_nothing_was_bought(rec, action):
+    """U2 bought nothing: the rule is left out, its if_missing too (harness design 4.5)."""
+    more = {"level": "strong"} if action == "penalize" else {}
+    items = run(rec, rule("r", *BOUGHT_A, action, if_missing="exclude", **more), user="U2")
+    assert rows(items) == [0, 1, 2, 3, 4, 5] and all(it["applied"] == [] for it in items)
 
 
 def test_purchased_items_stay_when_the_spec_says_so(rec):

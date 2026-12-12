@@ -1,4 +1,5 @@
-"""Rule kinds (design 4.2): the item attributes rules compare, which items a rule matches, and the degrees (4.3).
+"""Rule kinds (harness design 4.1, 4.2): the item attributes rules compare, which items a rule matches, and the
+degrees (4.7).
 
 A rule compares the values an item has for one item -> aux relation (kg.csv) with a target set of values. The item
 matches when the two share at least one value. An item with no value for the relation never matches; the spec's
@@ -10,7 +11,7 @@ from dataclasses import dataclass
 import numpy as np
 
 COMPARE_TO = ("purchased", "list", "viewing", "fixed", "linked")   # ① ② ③ ④ ⑤ of the request form
-SUPPORTED = ("purchased", "list", "fixed")                          # viewing, linked: Step 8-7
+SUPPORTED = ("purchased", "list", "viewing", "fixed")               # linked: Step 8-7-2
 ACTIONS = ("exclude", "keep", "front", "boost", "penalize", "limit")
 IF_MISSING = ("skip", "exclude")
 DEFAULT_LEVELS = {"weak": 0.1, "strong": 0.5, "very_strong": 1.2}  # x the domain's score spread; a spec's levels

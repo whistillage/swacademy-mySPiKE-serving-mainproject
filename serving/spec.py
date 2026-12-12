@@ -108,7 +108,7 @@ def check_rule(k: int, r, attrs: Attributes, names: set, problems: list) -> Rule
         if not isinstance(compare, str) or compare not in COMPARE_TO:
             bad("compare_to", f"{', '.join(COMPARE_TO)} 중 하나여야 합니다 ({compare!r})")
         elif compare not in SUPPORTED:
-            bad("compare_to", f"{compare}는 아직 지원하지 않습니다 (Step 8-7, 요구사항 응답 후)")
+            bad("compare_to", f"{compare}는 아직 지원하지 않습니다 (Step 8-7에서 만드는 중)")
     if "action" in r and (not isinstance(action, str) or action not in ACTIONS):
         bad("action", f"{', '.join(ACTIONS)} 중 하나여야 합니다 ({action!r})")
     if compare in COMPARE_TO and action in ACTIONS and (compare == "list") != (action == "limit"):

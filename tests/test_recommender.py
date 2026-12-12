@@ -6,8 +6,9 @@ import numpy as np
 import pytest
 
 import recommend
-from fake_bundle import ITEM_IDS, ITEMS, RANKINGS, SPREAD, USERS, write_bundle
+from fake_bundle import FOLDIN_SPREAD, ITEM_IDS, ITEMS, ONE_ITEM_SPREAD, RANKINGS, SPREAD, USERS, write_bundle
 from serving.recommender import Recommender, RequestError
+from serving.request import trained_basis
 from serving.spec import EMPTY
 
 
@@ -22,19 +23,22 @@ def test_scores_are_float64_dots_of_the_float32_vectors(rec):
 
 
 def test_ranking_leaves_bought_items_out_and_breaks_ties_by_row(rec):
-    assert [[i for i, *_ in rec.rank(u, EMPTY, 10)] for u in range(len(USERS))] == RANKINGS
+    assert [[i for i, *_ in rec.rank(trained_basis(rec.bundle, u), EMPTY, 10)] for u in range(len(USERS))] == RANKINGS
 
 
 def test_score_spread(rec):
     assert rec.spread == SPREAD
+    assert rec.spreads == {"trained": SPREAD, "foldin": FOLDIN_SPREAD, "one_item": ONE_ITEM_SPREAD}
 
 
 def test_recommend(rec):
     assert rec.recommend("U0", 3) == {
         "dataset": "toy_v1", "model_version": "20261206-000000_spike", "spec_version": "none", "user_id": "U0",
+        "basis": "user_id", "viewing_item": None,
         "items": [{"rank": 1, "item_id": "0I1", "name": "Item 1", "score": 2.0, "model_score": 2.0, "applied": []},
                   {"rank": 2, "item_id": "0I2", "name": "Item 2", "score": 2.0, "model_score": 2.0, "applied": []},
-                  {"rank": 3, "item_id": "0I4", "name": "Item 4", "score": 1.0, "model_score": 1.0, "applied": []}]}
+                  {"rank": 3, "item_id": "0I4", "name": "Item 4", "score": 1.0, "model_score": 1.0, "applied": []}],
+        "warnings": []}
 
 
 def test_fewer_items_left_than_n(rec):

@@ -94,7 +94,6 @@ BAD = [
                                  "쓸 수 있는 것: in_category, by_brand, has_style"),
     (spec(r0(relation="pairs_with")), "relation: 이 도메인의 상품 속성 관계가 아닙니다 ('pairs_with')"),   # aux -> aux
     (spec(r0(compare_to="similar")), "compare_to: purchased, list, viewing, fixed, linked 중 하나"),
-    (spec(r0(compare_to="viewing")), "compare_to: viewing는 아직 지원하지 않습니다 (Step 8-7"),
     (spec(r0(compare_to="linked", link={"relation": "pairs_with", "from": "purchased"})),
      "compare_to: linked는 아직 지원하지 않습니다"),
     (spec(r0(action="hide")), "action: exclude, keep, front, boost, penalize, limit 중 하나"),
@@ -173,7 +172,7 @@ def test_recommend_cli_with_a_spec(tmp_path, capsys):
     assert recommend.main([folder, "--spec", file]) == 0
     out = capsys.readouterr().out
     assert "명세: 1 (sha256 " in out and "규칙 4개" in out and "1. 산 카테고리 빼기 (in_category, purchased, exclude)" in out
-    assert "점수 폭 (1위와 20위 차이의 중앙값): 1.562. 정도 (기본값): weak 0.1배 +0.156 /" in out
+    assert "\n정도 (기본값): weak 0.1배 +0.156 /" in out and "(학습된 사용자 기준)" in out
     assert recommend.main([folder, "U0", "--spec", file, "--json"]) == 0
     result = json.loads(capsys.readouterr().out)
     # A items go (0, 1, 5); X first (4); one per category: 2 (B) in, 3 (B) over; 4 has no category. 2 of list_length 5

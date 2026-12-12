@@ -64,9 +64,11 @@ class Bundle:
     relations: dict                  # relation -> (head_type, tail_type)
     samples: list                    # sample_scores.csv rows (Sample)
     user_rows: dict = field(init=False)   # user_id -> row
+    item_rows: dict = field(init=False)   # item_id -> row
 
     def __post_init__(self):
         self.user_rows = {u: row for row, u in enumerate(self.user_ids)}
+        self.item_rows = {i: row for row, i in enumerate(self.item_ids)}
 
     @property
     def dataset(self) -> str:

@@ -19,6 +19,9 @@ Item attributes (kg.csv), for the rules:
     0I5   A, B          -         -
     category:C is in auxs.csv but no item has it; category:A pairs_with category:B (aux -> aux).
 Score spread (rank 1 - last rank, at most 20): U0 2, U1 1, U2 2, U3 1.125 -> median 1.5625.
+Mean of the bought items' vectors (foldin), the bought items not ranked: U0 (3, 0) 6, U1 (.5, 2.5) 2, U3 (2, 1) 4.5,
+U2 bought nothing -> median 4.5. One bought item's vector, the bought items not ranked: U0 item 0 gives 6, U3 item 1
+gives 4.5, U1 item 3 or 4 gives 3 or 2.5 -> median 4.5.
 """
 
 import csv
@@ -47,6 +50,8 @@ KG = [("item", "0I0", "in_category", "aux", "category:A"), ("item", "0I1", "in_c
       ("item", "0I5", "in_category", "aux", "category:A"), ("item", "0I5", "in_category", "aux", "category:B"),
       ("item", "0I0", "has_style", "aux", "style:Modern"), ("item", "0I1", "has_style", "aux", "style:Modern_2")]
 SPREAD = 1.5625
+FOLDIN_SPREAD = ONE_ITEM_SPREAD = 4.5
+MODEL_VERSION = "20261206-000000_spike"
 SAMPLE_USERS, SAMPLE_TOP = (0, 3), 2
 FILES = ("user_emb.f32", "item_emb.f32", "user_ids.txt", "item_ids.txt", "sample_scores.csv", "purchases.txt",
          "items.csv", "kg.csv", "auxs.csv", "relations.csv")
@@ -96,7 +101,7 @@ def write_bundle(folder: Path) -> Path:
 
 def rehash(folder: Path, **changes) -> None:
     """Write manifest.json with the files' current hashes; changes replace keys (None removes one)."""
-    m = {"formatVersion": 2, "modelVersion": "20261206-000000_spike", "dataset": "toy_v1", "score": "dot",
+    m = {"formatVersion": 2, "modelVersion": MODEL_VERSION, "dataset": "toy_v1", "score": "dot",
          "normalized": False, "dtype": "float32", "byteOrder": "little", "layout": "row-major", "dim": 2,
          "users": {"vectors": "user_emb.f32", "ids": "user_ids.txt", "rows": len(USER_IDS)},
          "items": {"vectors": "item_emb.f32", "ids": "item_ids.txt", "rows": len(ITEM_IDS)},
