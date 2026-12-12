@@ -24,19 +24,29 @@ request), ⑥ the request's inputs (through the rule's map, if any), ⑤ the val
 their families (family). An input value the relation does not have is left out with a warning.
 A rule with nothing to compare with is left out, its if_missing too (4.5): ① when nothing was bought, ③ when no
 item is viewed or it has no value for the relation (⑤ as its from), and a keep rule whose values to keep are none.
+
+The rows layout (4.8, the spec's rows): after the rules, the items left are split by their values of rows.relation
+(an item with two values in both rows, one with none in no row) and each row is filled like a list, n items, the
+limits counted per row and the limits on rows.relation not used. The rows: first the row order file's targets for
+the viewing item's value, then the others by their first item's score; at most max_rows.
+
+score_items (3.6): the model scores of a service's candidates and their 0 - 1 scores among them, no rules.
 """
 
 from pathlib import Path
 
 import numpy as np
 
-from serving.attributes import load_attributes
+from serving.attributes import load_attributes, load_row_order
 from serving.bundle import Bundle, BundleError, load_bundle
-from serving.request import Basis, RequestError, basis_of, mean_vector, trained_basis  # noqa: F401 (RequestError)
+from serving.request import (Basis, RequestError, basis_of, listed, mean_vector, text,  # noqa: F401 (RequestError)
+                             trained_basis)
 from serving.rules import Attributes
 from serving.spec import EMPTY, Spec, load_spec
 
 MAX_N = 100
+MAX_CANDIDATES = 1000           # score_items
+LAYOUTS = ("list", "rows")
 SAMPLE_TOLERANCE = 1e-6     # sample_scores.csv rounds to 6 decimals (off by 5e-7 at most): within this is the same
 SPREAD_RANK = 20            # score spread: median of (rank 1 score - rank 20 score), the left-out items not ranked
 SPREAD_ROWS = 2000          # users it is measured on: all of them up to this many, else this many evenly spaced
@@ -64,24 +74,29 @@ def gaps(vectors: np.ndarray, items: np.ndarray, left_out: list) -> list:
 
 
 class Recommender:
-    def __init__(self, bundle: Bundle, spec: Spec = EMPTY, attributes=None, photo_spread: float | None = None):
+    def __init__(self, bundle: Bundle, spec: Spec = EMPTY, attributes=None, photo_spread: float | None = None,
+                 row_order=None):
         """`attributes`: the domain's rule-only attribute file (attributes.AttributeFile), if any. `photo_spread`:
-        the score spread of photo vectors (3.4, the server's setting); without it they use a mean vector's."""
+        the score spread of photo vectors (3.4, the server's setting); without it they use a mean vector's.
+        `row_order`: the row order file (attributes.RowOrder), if any."""
         self.bundle = bundle
         self.attribute_file = attributes
         self.attributes = Attributes(bundle, attributes)
+        self.row_order = row_order
         self.spec = spec
         self.spreads = self.score_spreads()
         self.spreads["photo"] = self.spreads["foldin"] if photo_spread is None else float(photo_spread)
         self.photo_spread_given = photo_spread is not None
 
     @classmethod
-    def open(cls, folder, spec_file=None, attributes_file=None, photo_spread=None) -> "Recommender":
-        """Load and check a bundle, the self-check included (BundleError), then read its attribute file
-        (AttributesError) and spec (SpecError)."""
+    def open(cls, folder, spec_file=None, attributes_file=None, photo_spread=None, row_order_file=None) -> "Recommender":
+        """Load and check a bundle, the self-check included (BundleError), then read its attribute file and row
+        order file (AttributesError) and spec (SpecError)."""
         bundle = load_bundle(Path(folder))
         extra = None if attributes_file is None else load_attributes(attributes_file, bundle)
         rec = cls(bundle, attributes=extra, photo_spread=photo_spread)
+        if row_order_file is not None:
+            rec.row_order = load_row_order(row_order_file, rec.attributes.aux_index)
         rec.check_samples()
         if spec_file is not None:
             rec.spec = load_spec(spec_file, rec.attributes)
@@ -192,11 +207,9 @@ class Recommender:
             return attrs.relations[rule.relation], attrs.linked(link.relation, base, link.direction)
         return attrs.family_relation(rule.relation, link.relation), attrs.family_of(link.relation, base)
 
-    def rank(self, basis: Basis, spec: Spec, n: int, warnings: list | None = None) -> list:
-        """The top n items for `basis` under `spec` (3.5): (item row, model score, score after the rules, names of
-        the rules that placed it: keep, front, boost and penalize rules it matches). Warnings about the request's
-        inputs go to `warnings`."""
-        warnings = [] if warnings is None else warnings
+    def apply(self, basis: Basis, spec: Spec, warnings: list) -> tuple:
+        """Steps 2 - 4 of 3.5: (model scores, scores after the rules, the items left in order, (rule name, items it
+        placed) pairs, the limit rules). Warnings about the request's inputs go to `warnings`."""
         b, attrs = self.bundle, self.attributes
         scores = b.items @ basis.vector
         adjusted = scores.copy()
@@ -240,8 +253,45 @@ class Recommender:
                 adjusted[match] += (step * share)[match] if rule.scale else step
         candidates = np.flatnonzero(keep)
         order = candidates[np.lexsort([candidates, -adjusted[candidates], *[~f[candidates] for f in reversed(fronts)]])]
+        return scores, adjusted, order, placed, limits
+
+    def rank(self, basis: Basis, spec: Spec, n: int, warnings: list | None = None) -> list:
+        """The top n items for `basis` under `spec` (3.5): (item row, model score, score after the rules, names of
+        the rules that placed it: keep, front, boost and penalize rules it matches). Warnings about the request's
+        inputs go to `warnings`."""
+        scores, adjusted, order, placed, limits = self.apply(basis, spec, [] if warnings is None else warnings)
         return [(i, float(scores[i]), float(adjusted[i]), [name for name, match in placed if match[i]])
                 for i in self.fill(order, limits, n, adjusted)]
+
+    def rank_rows(self, basis: Basis, spec: Spec, n: int, warnings: list | None = None) -> list:
+        """The rows layout (4.8): (value index, its row as rank() gives a list) per row, in the rows' order."""
+        rows = spec.rows
+        scores, adjusted, order, placed, limits = self.apply(basis, spec, [] if warnings is None else warnings)
+        rel = self.attributes.relations[rows.relation]
+        limits = [rule for rule in limits if rule.relation != rows.relation]   # the row size does their work
+        members = {}
+        for i in order.tolist():
+            for v in rel.values(i).tolist():
+                members.setdefault(v, []).append(i)
+        filled = {v: self.fill(np.array(items, dtype=np.int64), limits, n, adjusted) for v, items in members.items()}
+        filled = {v: chosen for v, chosen in filled.items() if chosen}
+        by_score = sorted(filled, key=lambda v: (-adjusted[filled[v][0]], v))
+        ordered = list(dict.fromkeys([v for v in self.row_targets(rows.relation, basis) if v in filled] + by_score))
+        if rows.max_rows:
+            ordered = ordered[:rows.max_rows]
+        return [(v, [(i, float(scores[i]), float(adjusted[i]), [name for name, match in placed if match[i]])
+                     for i in filled[v]]) for v in ordered]
+
+    def row_targets(self, relation: str, basis: Basis) -> list:
+        """The row order file's targets for the viewing item's values of `relation` (its file values when it is
+        outside the bundle), in order; none without the file or a viewing item."""
+        if self.row_order is None:
+            return []
+        if basis.viewing is not None:
+            base = self.attributes.relations[relation].values(basis.viewing).tolist()
+        else:
+            base = sorted((basis.outside or {}).get(relation, ()))
+        return [t for v in base for t in self.row_order.targets.get(v, [])]
 
     def fill(self, order: np.ndarray, limits: list, n: int, score: np.ndarray) -> list:
         """The list, filled from the top of `order` under the limit rules (4.2):
@@ -309,10 +359,16 @@ class Recommender:
         return chosen
 
     def recommend(self, user_id: str | None = None, n: int | None = None, *, user_items=None, user_item_weights=None,
-                  query_vector=None, vector_model=None, viewing_item=None, inputs=None) -> dict:
+                  query_vector=None, vector_model=None, viewing_item=None, inputs=None, layout: str = "list") -> dict:
         """The top n items (default: the spec's list_length) for a request (3.1; the response of MCP server design
-        3.3 without the domain, which comes with the server). Fewer than n when the rules leave fewer items."""
-        n = self.spec.list_length if n is None else n
+        3.3 without the domain, which comes with the server). Fewer than n when the rules leave fewer items.
+        layout rows (4.8): "rows" in place of "items", n items per row (default: the spec's rows.size)."""
+        if layout not in LAYOUTS:
+            raise RequestError(f"layout은 {', '.join(LAYOUTS)} 중 하나여야 합니다: {layout!r}")
+        if layout == "rows" and self.spec.rows is None:
+            raise RequestError("이 도메인의 명세에는 줄 모드(rows)가 없습니다. layout을 빼거나 list로 주세요")
+        if n is None:
+            n = self.spec.rows.size if layout == "rows" else self.spec.list_length
         if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_N:
             raise RequestError(f"n은 1 ~ {MAX_N} 사이의 정수여야 합니다: {n!r}")
         basis = self.basis(user_id=user_id, user_items=user_items, user_item_weights=user_item_weights,
@@ -323,12 +379,49 @@ class Recommender:
         unused = [name for name in basis.inputs if name not in self.spec.inputs]
         if unused:
             warnings.append(f"이 도메인의 명세가 쓰지 않는 입력이라 무시했습니다: {', '.join(unused)}")
-        items = [{"rank": rank, "item_id": b.item_ids[i], "name": b.item_names[i], "score": round(score, 6),
-                  "model_score": round(model, 6), "applied": applied}
-                 for rank, (i, model, score, applied) in enumerate(self.rank(basis, self.spec, n, warnings), 1)]
-        return {"dataset": b.dataset, "model_version": b.model_version, "spec_version": self.spec.label,
-                "attributes_version": self.attributes_version, "user_id": user_id, "basis": basis.kind,
-                "viewing_item": viewing_item, "items": items, "warnings": list(dict.fromkeys(warnings))}
+        def items(ranked: list) -> list:
+            return [{"rank": rank, "item_id": b.item_ids[i], "name": b.item_names[i], "score": round(score, 6),
+                     "model_score": round(model, 6), "applied": applied}
+                    for rank, (i, model, score, applied) in enumerate(ranked, 1)]
+
+        out = {"dataset": b.dataset, "model_version": b.model_version, "spec_version": self.spec.label,
+               "attributes_version": self.attributes_version, "user_id": user_id, "basis": basis.kind,
+               "viewing_item": viewing_item}
+        if layout == "rows":
+            attrs = self.attributes
+            out["rows"] = [{"value_id": attrs.aux_ids[v], "value": attrs.names[v], "items": items(ranked)}
+                           for v, ranked in self.rank_rows(basis, self.spec, n, warnings)]
+        else:
+            out["items"] = items(self.rank(basis, self.spec, n, warnings))
+        out["warnings"] = list(dict.fromkeys(warnings))
+        return out
+
+    def score_items(self, candidates, *, user_id=None, user_items=None, user_item_weights=None, query_vector=None,
+                    vector_model=None, viewing_item=None) -> dict:
+        """The candidates' model scores and 0 - 1 scores among them, in the order given (3.6; MCP server design 3.4
+        without the domain). No rules, nothing left out. A candidate outside the bundle gets null."""
+        if not isinstance(candidates, (list, tuple)) or not all(text(c) for c in candidates):
+            raise RequestError("candidates는 상품 ID(문자열)의 목록이어야 합니다")
+        if not 1 <= len(candidates) <= MAX_CANDIDATES:
+            raise RequestError(f"candidates는 1 ~ {MAX_CANDIDATES:,}개여야 합니다 ({len(candidates):,}개)")
+        basis = self.basis(user_id=user_id, user_items=user_items, user_item_weights=user_item_weights,
+                           query_vector=query_vector, vector_model=vector_model, viewing_item=viewing_item)
+        b = self.bundle
+        rows = [b.item_rows.get(c) for c in candidates]
+        scores = {r: float(b.items[r] @ basis.vector) for r in rows if r is not None}
+        low, high = (min(scores.values()), max(scores.values())) if scores else (0.0, 0.0)
+
+        def score01(s: float) -> float:
+            return 0.5 if high == low else round((s - low) / (high - low), 6)
+
+        items = [{"item_id": c, "score": None if r is None else round(scores[r], 6),
+                  "score01": None if r is None else score01(scores[r])} for c, r in zip(candidates, rows)]
+        warnings = list(basis.warnings)
+        missing = list(dict.fromkeys(c for c, r in zip(candidates, rows) if r is None))
+        if missing:
+            warnings.append(f"묶음에 없는 후보라 점수가 없습니다 ({len(missing)}개): {listed(missing)}")
+        return {"dataset": b.dataset, "model_version": b.model_version, "basis": basis.kind, "items": items,
+                "warnings": warnings}
 
     def check_samples(self) -> None:
         """Each sample_scores.csv user's top items, computed with no rules, must be the file's (rows and scores)."""

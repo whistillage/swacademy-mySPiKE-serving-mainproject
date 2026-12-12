@@ -47,7 +47,7 @@ def main(argv=None) -> int:
     inputs = f", 입력 {', '.join(spec.inputs)}" if spec.inputs else ""
     print(f"통과: {a.spec} 버전 {spec.label}, {bundle.dataset}{files}, 목록 {spec.list_length}개, "
           f"규칙 {len(spec.rules)}개{inputs}"
-          + f"\n{spec.levels_text()}" + "".join(f"\n  {k}. {r.name} ({r.summary()})" for k, r in enumerate(spec.rules, 1)))
+          + f"\n{spec.levels_text()}" + (f"\n{spec.rows.text()}" if spec.rows else "") + "".join(f"\n  {k}. {r.name} ({r.summary()})" for k, r in enumerate(spec.rules, 1)))
     return 0
 
 

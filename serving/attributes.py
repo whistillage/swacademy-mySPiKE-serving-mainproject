@@ -13,6 +13,9 @@ Two kinds of relation; every row of a relation is the same kind:
                   that only comes in a request (supplement goal:sleep)
 
 load_attributes() checks the file against the bundle and raises AttributesError listing every problem.
+
+The row order file (design 4.8) gives the order of the rows for a viewing item's value: base,target,order with value
+IDs (interior: made from complements.csv by tools/build_attributes.py). load_row_order() reads it.
 """
 
 import csv
@@ -43,6 +46,58 @@ class AttributeFile:
     def label(self) -> str:
         """What a response names the file by (5.2): the first 12 characters of its sha256."""
         return self.sha256[:12]
+
+
+ROW_ORDER_COLUMNS = ("base", "target", "order")
+
+
+@dataclass
+class RowOrder:
+    path: Path
+    sha256: str
+    targets: dict                       # base aux index -> target aux indexes, in order
+
+    @property
+    def label(self) -> str:
+        return self.sha256[:12]
+
+
+def load_row_order(path, aux_index: dict) -> RowOrder:
+    """Read a row order file; its values must be value IDs of the bundle or the attribute file (`aux_index`).
+    Raises AttributesError listing every problem."""
+    path = Path(path)
+    try:
+        raw = path.read_bytes()
+        table = list(csv.reader(raw.decode("utf-8").splitlines()))
+    except OSError as e:
+        raise AttributesError([f"줄 순서 파일을 읽을 수 없습니다: {e}"]) from None
+    except UnicodeDecodeError as e:
+        raise AttributesError([f"줄 순서 파일이 UTF-8이 아닙니다: {e}"]) from None
+    if not table or tuple(table[0]) != ROW_ORDER_COLUMNS:
+        raise AttributesError([f"줄 순서 파일의 머리글이 {','.join(ROW_ORDER_COLUMNS)}가 아닙니다"])
+    problems, found, seen = [], {}, set()
+    for n, r in enumerate(table[1:], 2):
+        if len(r) != len(ROW_ORDER_COLUMNS):
+            problems.append(f"{n}번째 줄: 칸 수가 {len(ROW_ORDER_COLUMNS)}개가 아닙니다")
+            continue
+        base, target, order = (x.strip() for x in r)
+        unknown = [v for v in (base, target) if v not in aux_index]
+        if unknown:
+            problems.append(f"{n}번째 줄: 묶음과 속성 파일에 없는 값 ID: {', '.join(unknown)}")
+            continue
+        if not order.isdigit():
+            problems.append(f"{n}번째 줄: 순서가 0 이상의 정수가 아닙니다 ({order!r})")
+            continue
+        if (base, target) in seen:
+            problems.append(f"{n}번째 줄: 같은 기준 값과 대상 값이 앞에 있습니다")
+            continue
+        seen.add((base, target))
+        found.setdefault(aux_index[base], []).append((int(order), n, aux_index[target]))
+    if problems:
+        more = [f"그 밖에 {len(problems) - SHOWN}개"] if len(problems) > SHOWN else []
+        raise AttributesError([f"줄 순서 파일 {path.name}: {p}" for p in problems[:SHOWN]] + more)
+    targets = {base: [t for _, _, t in sorted(rows)] for base, rows in found.items()}
+    return RowOrder(path, hashlib.sha256(raw).hexdigest(), targets)
 
 
 def load_attributes(path, bundle) -> AttributeFile:

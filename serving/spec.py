@@ -6,6 +6,8 @@
 
 levels (optional) sets the degrees of boost and penalize: x the basis's score spread. A level left out keeps its
 default (rules.DEFAULT_LEVELS); they must stay tiebreak < weak < medium < strong < very_strong.
+rows (optional) allows the rows layout (4.8): {"relation": an item -> value relation, "size": items per row,
+"max_rows": at most this many rows (optional)}.
 
 Options of a rule (6.2): link (⑤: relation, from, mode, direction), input and map (⑥, ⑤ from request, except
 request), scale, query_scale and skip_items (boost, penalize), except (compare_to fixed), fill and except_ratio
@@ -26,7 +28,8 @@ from serving.rules import (ACTIONS, COMPARE_TO, DEFAULT_LEVELS, DIRECTIONS, EXCE
                            SCALES, Attributes)
 
 MAX_LIST = 100
-TOP_KEYS = ("version", "source", "list_length", "exclude_purchased", "levels", "rules")
+TOP_KEYS = ("version", "source", "list_length", "exclude_purchased", "levels", "rows", "rules")
+ROWS_KEYS = ("relation", "size", "max_rows")
 TOP_REQUIRED = ("version", "list_length", "rules")
 RULE_KEYS = ("name", "relation", "compare_to", "values", "link", "input", "map", "action", "level", "max",
              "if_missing", "scale", "query_scale", "skip_items", "except", "fill", "except_ratio")
@@ -96,6 +99,18 @@ class Rule:
 
 
 @dataclass(frozen=True)
+class Rows:
+    """The rows layout (4.8): one row per value of `relation`, `size` items each, at most `max_rows` rows."""
+    relation: str
+    size: int
+    max_rows: int | None = None
+
+    def text(self) -> str:
+        return f"줄 모드: {self.relation}의 값마다 한 줄, 줄마다 {self.size}개" + (
+            f", 최대 {self.max_rows}줄" if self.max_rows else "")
+
+
+@dataclass(frozen=True)
 class Spec:
     version: str
     source: str
@@ -104,6 +119,7 @@ class Spec:
     rules: tuple
     sha256: str | None = None        # of the spec file
     levels: dict = field(default_factory=lambda: dict(DEFAULT_LEVELS))   # level -> x the score spread
+    rows: Rows | None = None         # the rows layout, if the spec allows it
 
     @property
     def inputs(self) -> list:
@@ -315,6 +331,25 @@ def check_levels(data, problems: list) -> dict:
     return levels
 
 
+def check_rows(data, attrs: Attributes, problems: list) -> Rows | None:
+    """The rows layout (4.8), or None after adding its mistakes to `problems`."""
+    if not isinstance(data, dict):
+        problems.append('rows: 객체여야 합니다 (예: {"relation": "shop_category", "size": 6})')
+        return None
+    start = len(problems)
+    problems += [f"rows.{key}: 모르는 키입니다 ({', '.join(ROWS_KEYS)} 중 하나)" for key in data if key not in ROWS_KEYS]
+    problems += [f"rows.{key}: 빠진 키입니다" for key in ("relation", "size") if key not in data]
+    relation, size, most = data.get("relation"), data.get("size"), data.get("max_rows")
+    if "relation" in data and not one_of(relation, attrs.relations):
+        problems.append(f"rows.relation: 이 도메인의 상품 속성 관계가 아닙니다 ({relation!r}). "
+                        f"쓸 수 있는 것: {', '.join(attrs.relations)}")
+    if "size" in data and not is_int(size, 1, MAX_LIST):
+        problems.append(f"rows.size: 1 ~ {MAX_LIST}의 정수여야 합니다 ({size!r})")
+    if "max_rows" in data and not is_int(most, 1):
+        problems.append(f"rows.max_rows: 1 이상의 정수여야 합니다 ({most!r})")
+    return None if len(problems) > start else Rows(relation, size, most)
+
+
 def check_spec(data, attrs: Attributes) -> Spec:
     """A spec from its parsed JSON, checked against the bundle's attributes (6.4)."""
     if not isinstance(data, dict):
@@ -332,6 +367,7 @@ def check_spec(data, attrs: Attributes) -> Spec:
     if not isinstance(exclude, bool):
         problems.append(f"exclude_purchased: true 또는 false여야 합니다 ({exclude!r})")
     levels = check_levels(data.get("levels", {}), problems)
+    rows = check_rows(data["rows"], attrs, problems) if "rows" in data else None
     if not isinstance(rules, list):
         problems.append("rules: 배열이어야 합니다")
         rules = []
@@ -339,7 +375,7 @@ def check_spec(data, attrs: Attributes) -> Spec:
     checked = [check_rule(k, r, attrs, names, problems) for k, r in enumerate(rules, 1)]
     if problems:
         raise SpecError(problems)
-    return Spec(version, source, length, exclude, tuple(checked), levels=levels)
+    return Spec(version, source, length, exclude, tuple(checked), levels=levels, rows=rows)
 
 
 def load_spec(path, attrs: Attributes) -> Spec:
