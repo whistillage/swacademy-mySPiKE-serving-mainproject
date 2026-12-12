@@ -6,8 +6,9 @@ numpy>=2
 # mcp_server.py (the official MCP Python SDK):
 mcp>=2.3,<3
 #
-# a2a_server.py, agent/ (the official A2A Python SDK, A2A 1.0, with its HTTP server):
+# a2a_server.py, agent/ (the official A2A Python SDK, A2A 1.0, with its HTTP server; the Claude API SDK):
 a2a-sdk[http-server]>=1.4,<2
+anthropic>=2.20,<3
 #
 # Tests:
 pytest>=8

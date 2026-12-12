@@ -2,12 +2,18 @@
 
 A conversation belongs to one site: the same contextId from another key is another conversation. Its context data
 builds up: a field in a new message replaces the same field from before (e.g. the candidates a site sends after the
-agent asked for them join the earlier request). `messages` belongs to the brain (its exchange with Claude, 9-3).
+agent asked for them join the earlier request).
 
-A conversation 30 minutes past its last message is dropped; the brain keeps at most 20 turns. Restarting the agent
-forgets every conversation.
+The brain's part (agent/claude_brain.py): its exchange with Claude (`messages`), only ever added to, never edited (the
+API checks that what came before a thinking block is unchanged); the system prompt and tools it was started with
+(`setup`, kept for the whole conversation for the same reason); the tool results its last turn still owes Claude
+(`owed`: an ask's result is the site's next message). After 20 messages the brain starts its exchange afresh (the
+context data is kept).
+
+A conversation 30 minutes past its last message is dropped. Restarting the agent forgets every conversation.
 """
 
+import asyncio
 import time
 from dataclasses import dataclass, field
 
@@ -21,10 +27,19 @@ class Conversation:
     context_id: str
     domains: tuple                                    # the site's key's domains
     data: dict = field(default_factory=dict)
-    messages: list = field(default_factory=list)      # the brain's own record (9-3)
     turns: int = 0                                    # messages received
     asked: dict = field(default_factory=dict)         # task id -> times the agent asked back in that task
     last: float = 0.0
+    # the brain's
+    setup: object = None                              # its system prompt and tools, fixed when its exchange starts
+    messages: list = field(default_factory=list)      # its exchange with Claude, only added to
+    owed: list = field(default_factory=list)          # tool results its last turn still owes
+    brain_turns: int = 0                              # messages in `messages` since it started
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)    # one message at a time
+
+    def restart(self, setup) -> None:
+        """Start the brain's exchange afresh (the context data stays)."""
+        self.setup, self.messages, self.owed, self.brain_turns = setup, [], [], 0
 
     def take(self, data: dict) -> None:
         """Add a message's context data; a field given again replaces the old value. With one domain on the key,

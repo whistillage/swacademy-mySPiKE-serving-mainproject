@@ -1,14 +1,17 @@
 """The recommendation agent's A2A server (agent·A2A design): A2A 1.0 JSON-RPC over HTTP, on the official a2a-sdk.
 
     .venv/bin/python a2a_server.py [--host 127.0.0.1] [--port 9302] [--keys configs/keys.json]
+                                   [--mcp-url http://127.0.0.1:9301/mcp] [--model claude-haiku-5-5] [--effort LEVEL]
 
 The agent card is at /.well-known/agent-card.json, open to all; its address is the one the caller used. Everything
 else needs a site's key (Authorization: Bearer, the MCP server's keys, serving/keys.py), or it gets HTTP 401 and no
 task is made. A site sees only its own tasks and conversations. A request is SendMessage at "/" (the A2A-Version: 1.0
 header is needed: without it the SDK takes the request as 0.3 and refuses it).
 
-9-2 is the skeleton: the card, the key check, the request checks and the task states, with no LLM (agent/brain.py
-NoBrain: every request with words fails as llm_unavailable). The Claude brain comes in 9-3.
+The answers come from the Claude brain (agent/claude_brain.py): Claude reads the words and calls our MCP server (run
+mcp_server.py --transport http) with the site's key. The Claude API key comes from the environment
+(ANTHROPIC_API_KEY); without one the server still starts and every request fails as llm_unavailable. Without the MCP
+server, requests that need it fail as mcp_unavailable.
 
 For the demo the sites' docker containers call http://host.docker.internal:9302/ (as for the MCP server, 9-1): run
 with --host 0.0.0.0.
@@ -37,8 +40,10 @@ from starlette.routing import Route
 
 from agent.brain import Brain, NoBrain
 from agent.card import agent_card
+from agent.claude_brain import EFFORTS, MODEL, ClaudeBrain, has_credentials, make_client
 from agent.conversation import Conversations
 from agent.executor import TIMEOUT, RecommendExecutor
+from agent.mcp_link import DEFAULT_URL, McpLink
 from serving.keys import DEFAULT_KEYS, Keys, KeysError, SiteKey, key_prefix, read_keys
 
 log = logging.getLogger("a2a_server")
@@ -118,6 +123,9 @@ def parse_args(argv=None) -> argparse.Namespace:
                                                        "only; 0.0.0.0 for the sites' docker containers)")
     p.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"default: {DEFAULT_PORT}")
     p.add_argument("--keys", default=DEFAULT_KEYS, help="the key file (default: configs/keys.json)")
+    p.add_argument("--mcp-url", default=DEFAULT_URL, help=f"our MCP server (default: {DEFAULT_URL})")
+    p.add_argument("--model", default=MODEL, help=f"the Claude model (default: {MODEL})")
+    p.add_argument("--effort", choices=EFFORTS, help="Claude's effort (default: the model's own)")
     return p.parse_args(argv)
 
 
@@ -131,8 +139,11 @@ def start(argv=None) -> Starlette | int:
         return 4
     for s in keys.sites:
         log.info("키 %s (%s): %s", s.site, key_prefix(s.key), ", ".join(s.domains))
-    log.warning("9-2: 아직 LLM이 없어 말이 있는 요청은 모두 llm_unavailable로 실패합니다")
-    return build_app(keys)
+    client = make_client()
+    if not has_credentials(client):
+        log.warning("Claude API 키가 없습니다 (ANTHROPIC_API_KEY): 요청은 모두 llm_unavailable로 실패합니다")
+    log.info("Claude %s (effort %s), MCP 서버 %s", a.model, a.effort or "기본값", a.mcp_url)
+    return build_app(keys, ClaudeBrain(client, McpLink(a.mcp_url), model=a.model, effort=a.effort))
 
 
 def main(argv=None) -> int:

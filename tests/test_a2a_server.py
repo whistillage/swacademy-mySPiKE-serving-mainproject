@@ -24,6 +24,7 @@ from agent import request as agent_request
 from agent.brain import FAIL_TEXT, Answer, BrainError
 from agent.conversation import Conversations
 from agent.request import read_request
+from fake_claude import clean_env, no_credentials
 from serving.config import ROOT
 from serving.keys import Keys, SiteKey, new_key, write_keys
 
@@ -307,13 +308,15 @@ def test_conversations_expire():
 
 # ---------------------------------------------------------------- starting
 
-def test_start(tmp_path, caplog):
+def test_start(tmp_path, caplog, monkeypatch):
+    no_credentials(monkeypatch, tmp_path)
     assert a2a_server.start(["--keys", str(tmp_path / "none.json")]) == 4
     keys = tmp_path / "keys.json"
     write_keys(keys, {"keys": {"comics": {"key": KEY_C, "domains": ["comics"]}}})
     caplog.set_level("INFO")
-    assert not isinstance(a2a_server.start(["--keys", str(keys)]), int)
+    assert not isinstance(a2a_server.start(["--keys", str(keys), "--effort", "low"]), int)
     assert "키 comics (spk_comics_…): comics" in caplog.text and KEY_C not in caplog.text
+    assert "Claude API 키가 없습니다" in caplog.text and "Claude claude-haiku-5-5 (effort low)" in caplog.text
 
 
 def test_the_agent_does_not_load_the_harness():
@@ -330,12 +333,13 @@ def free_port() -> int:
 
 
 def test_over_http(tmp_path):
-    """The real thing: the server as a subprocess, the card and a message through the SDK client."""
+    """The real thing: the server as a subprocess (without Claude credentials), the card and a message through the
+    SDK client."""
     keys = tmp_path / "keys.json"
     write_keys(keys, {"keys": {"comics": {"key": KEY_C, "domains": ["comics"]}}})
     port = free_port()
     proc = subprocess.Popen([sys.executable, str(ROOT / "a2a_server.py"), "--port", str(port), "--keys", str(keys)],
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=clean_env(tmp_path))
     try:
         deadline = time.monotonic() + 60
         while True:

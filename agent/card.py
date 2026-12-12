@@ -17,7 +17,7 @@ from a2a.types import (
 )
 from a2a.utils.constants import PROTOCOL_VERSION_CURRENT, TransportProtocol
 
-VERSION = "0.2.0"          # 9-2: the A2A skeleton, no LLM yet
+VERSION = "0.3.0"          # 9-3: the Claude brain
 MODES = ["text/plain", "application/json"]
 
 SKILL = AgentSkill(

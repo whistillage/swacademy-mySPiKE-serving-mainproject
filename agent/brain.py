@@ -1,8 +1,9 @@
 """What the agent answers (agent·A2A design 3.4, chapter 4): the Brain interface, and its answers.
 
 The executor (agent/executor.py) checks the request and keeps the conversation; a brain decides what to do with the
-words: call the MCP tools, ask back, or answer. 9-2 has no real brain: NoBrain fails every request as
-llm_unavailable (the chatbot then says it cannot recommend now). The Claude brain comes in 9-3; tests use fakes.
+words: call the MCP tools, ask back, or answer. The server's brain is Claude's (agent/claude_brain.py). NoBrain
+fails every request as llm_unavailable (the chatbot then says it cannot recommend now): the app's default, for tests
+of the A2A side.
 
 A brain raises BrainError for our side's failures (mcp_unavailable, llm_unavailable); the executor adds timeout and
 internal.
@@ -48,7 +49,7 @@ class Brain(Protocol):
 
 
 class NoBrain:
-    """No LLM yet (9-2): every request fails as llm_unavailable."""
+    """No LLM: every request fails as llm_unavailable."""
 
     async def answer(self, site, conversation, request, task_id) -> Answer:
         raise BrainError("llm_unavailable", "no brain yet")
