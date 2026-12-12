@@ -10,14 +10,15 @@
 
 Item attributes (kg.csv), for the rules:
 
-    item  in_category   by_brand  has_style
-    0I0   A             -         Modern
-    0I1   A             -         Modern_2 (also named "Modern")
-    0I2   B             -         -
-    0I3   B             -         -
-    0I4   -             X         -
-    0I5   A, B          -         -
-    category:C is in auxs.csv but no item has it; category:A pairs_with category:B (aux -> aux).
+    item  in_category   by_brand  has_style                           has_color
+    0I0   A             -         Modern                              Cherry, White
+    0I1   A             -         Modern_2 (also named "Modern")      Walnut
+    0I2   B             -         -                                   White
+    0I3   B             -         -                                   Cherry, Walnut
+    0I4   -             X         -                                   -
+    0I5   A, B          -         -                                   Brown
+    category:C is in auxs.csv but no item has it; category:A pairs_with category:B, color:Cherry and color:Walnut are
+    shade_of color:Brown (aux -> aux).
 Score spread (rank 1 - last rank, at most 20): U0 2, U1 1, U2 2, U3 1.125 -> median 1.5625.
 Mean of the bought items' vectors (foldin), the bought items not ranked: U0 (3, 0) 6, U1 (.5, 2.5) 2, U3 (2, 1) 4.5,
 U2 bought nothing -> median 4.5. One bought item's vector, the bought items not ranked: U0 item 0 gives 6, U3 item 1
@@ -39,16 +40,25 @@ ITEM_NAMES = ["Item 0, red", "Item 1", "Item 2", "Item 3", "Item 4", "Item 5"]
 PURCHASES = [[0], [3, 4], [], [1]]
 RANKINGS = [[1, 2, 4, 5, 3], [1, 2, 5, 0], [0, 1, 2, 3, 4, 5], [0, 2, 4, 3, 5]]
 AUXS = [("category:A", "A", "category"), ("category:B", "B", "category"), ("brand:X", "X", "brand"),
-        ("category:C", "C", "category"), ("style:Modern", "Modern", "style"), ("style:Modern_2", "Modern", "style")]
+        ("category:C", "C", "category"), ("style:Modern", "Modern", "style"), ("style:Modern_2", "Modern", "style"),
+        ("color:Cherry", "Cherry", "color"), ("color:Walnut", "Walnut", "color"), ("color:Brown", "Brown", "color"),
+        ("color:White", "White", "color")]
 RELATIONS = [("in_category", "item", "aux", "{head} is in {tails}", "{tail} holds {head}"),
              ("by_brand", "item", "aux", "{head} is made by {tails}", "{tail} makes {head}"),
              ("pairs_with", "aux", "aux", "{head} pairs with {tails}", "{tail} pairs with {head}"),
-             ("has_style", "item", "aux", "{head} is in {tails} style", "{tail} is the style of {head}")]
+             ("has_style", "item", "aux", "{head} is in {tails} style", "{tail} is the style of {head}"),
+             ("has_color", "item", "aux", "{head} is {tails}", "{tail} is the color of {head}"),
+             ("shade_of", "aux", "aux", "{head} is a shade of {tails}", "{tail} has the shade {head}")]
 KG = [("item", "0I0", "in_category", "aux", "category:A"), ("item", "0I1", "in_category", "aux", "category:A"),
       ("item", "0I2", "in_category", "aux", "category:B"), ("item", "0I3", "in_category", "aux", "category:B"),
       ("item", "0I4", "by_brand", "aux", "brand:X"), ("aux", "category:A", "pairs_with", "aux", "category:B"),
       ("item", "0I5", "in_category", "aux", "category:A"), ("item", "0I5", "in_category", "aux", "category:B"),
-      ("item", "0I0", "has_style", "aux", "style:Modern"), ("item", "0I1", "has_style", "aux", "style:Modern_2")]
+      ("item", "0I0", "has_style", "aux", "style:Modern"), ("item", "0I1", "has_style", "aux", "style:Modern_2"),
+      ("item", "0I0", "has_color", "aux", "color:Cherry"), ("item", "0I0", "has_color", "aux", "color:White"),
+      ("item", "0I1", "has_color", "aux", "color:Walnut"), ("item", "0I2", "has_color", "aux", "color:White"),
+      ("item", "0I3", "has_color", "aux", "color:Cherry"), ("item", "0I3", "has_color", "aux", "color:Walnut"),
+      ("item", "0I5", "has_color", "aux", "color:Brown"),
+      ("aux", "color:Cherry", "shade_of", "aux", "color:Brown"), ("aux", "color:Walnut", "shade_of", "aux", "color:Brown")]
 SPREAD = 1.5625
 FOLDIN_SPREAD = ONE_ITEM_SPREAD = 4.5
 MODEL_VERSION = "20261206-000000_spike"

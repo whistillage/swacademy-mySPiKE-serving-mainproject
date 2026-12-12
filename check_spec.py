@@ -36,7 +36,7 @@ def main(argv=None) -> int:
         print(f"명세 오류 {len(e.problems)}개 ({a.spec}):\n" + "\n".join(f"  {p}" for p in e.problems))
         return 2
     print(f"통과: {a.spec} 버전 {spec.label}, {bundle.dataset}, 목록 {spec.list_length}개, 규칙 {len(spec.rules)}개"
-          + f"\n{spec.levels_text()}" + "".join(f"\n  {k}. {r.name} ({r.relation}, {r.compare_to}, {r.action})" for k, r in enumerate(spec.rules, 1)))
+          + f"\n{spec.levels_text()}" + "".join(f"\n  {k}. {r.name} ({r.summary()})" for k, r in enumerate(spec.rules, 1)))
     return 0
 
 

@@ -2,11 +2,15 @@
 
 User U0 bought item 0 (category A). Its scores for items 0-5 are 3, 2, 2, 0, 1, 0.5; with no rules its list is
 1 2 4 5 3. Items with category A: 0, 1, 5; with B: 2, 3, 5; no category: 4; brand X: 4.
+
+Linked values (⑤, 4.3), scale, except and the fill of the limits (8-7-2) come after the first rules. Category A pairs
+with B. Colors: 0 Cherry + White, 1 Walnut, 2 White, 3 Cherry + Walnut, 4 none, 5 Brown; Cherry and Walnut are
+shades of Brown, so in families item 0 is Brown + White, 1 Brown, 2 White, 3 Brown, 5 Brown.
 """
 
 import pytest
 
-from fake_bundle import SPREAD, write_bundle
+from fake_bundle import MODEL_VERSION, ONE_ITEM_SPREAD, SPREAD, write_bundle
 from serving.recommender import Recommender
 from serving.rules import DEFAULT_LEVELS
 from serving.spec import check_spec
@@ -21,9 +25,10 @@ def rule(name, relation, compare_to, action, **more) -> dict:
     return {"name": name, "relation": relation, "compare_to": compare_to, "action": action, **more}
 
 
-def run(rec, *rules, user="U0", n=10, **top) -> list:
+def run(rec, *rules, user="U0", n=10, ask=None, **top) -> list:
+    """The items for `user` (or for the request `ask`, e.g. {"viewing_item": "0I1"} with user=None)."""
     rec.spec = check_spec({"version": "t", "list_length": 10, "rules": list(rules), **top}, rec.attributes)
-    return rec.recommend(user, n)["items"]
+    return rec.recommend(user, n, **(ask or {}))["items"]
 
 
 def rows(items) -> list:
@@ -76,9 +81,10 @@ def test_boost(rec):
 
 def test_a_spec_can_change_the_levels(rec):
     weak = run(rec, rule("X 올리기", "by_brand", "fixed", "boost", values=["X"], level="weak"),
-               levels={"weak": 0.7, "strong": 0.9})
+               levels={"weak": 0.7, "medium": 0.8, "strong": 0.9})
     assert rows(weak) == [4, 1, 2, 5, 3] and weak[0]["score"] == 1 + 0.7 * SPREAD                 # now past the 2s
-    assert rec.spec.levels == {"weak": 0.7, "strong": 0.9, "very_strong": DEFAULT_LEVELS["very_strong"]}
+    assert rec.spec.levels == {"tiebreak": DEFAULT_LEVELS["tiebreak"], "weak": 0.7, "medium": 0.8, "strong": 0.9,
+                               "very_strong": DEFAULT_LEVELS["very_strong"]}
 
 
 def test_boosts_add_up(rec):
@@ -146,3 +152,139 @@ def test_purchased_items_stay_when_the_spec_says_so(rec):
 
 def test_n_defaults_to_the_list_length(rec):
     assert rows(run(rec, n=None, list_length=2)) == [1, 2]
+
+
+def test_tiebreak_only_breaks_ties(rec):
+    """Items 1 and 2 both score 2 for U0: a tiebreak for B puts 2 first and moves nothing else."""
+    assert rows(run(rec, rule("B 먼저", "in_category", "fixed", "boost", values=["B"], level="tiebreak"))) == [2, 1, 4, 5, 3]
+
+
+# ---------------------------------------------------------------- ⑤ linked values (4.3)
+
+def link(relation="pairs_with", source="viewing", mode="pair", **more) -> dict:
+    return {"relation": relation, "from": source, "mode": mode, **more}
+
+
+@pytest.mark.parametrize("viewing, direction, expected", [
+    ("0I1", "forward", [2, 4, 3, 5]),        # A -> B: B items stay (5 has A and B), and 4 (no category)
+    ("0I1", "both", [2, 4, 3, 5]),
+    ("0I2", "both", [0, 1, 4, 5]),           # B <- A: A items stay
+    ("0I2", "forward", [0, 1, 4, 3, 5]),     # B pairs with nothing forward: nothing to keep by, the rule is left out
+])
+def test_pairs(rec, viewing, direction, expected):
+    """Viewing item 1 or 2 (vector 2, 1): scores 0 6, 1 5, 2 5, 3 3, 4 4, 5 1.5; the viewing item is not ranked."""
+    keep = rule("짝만", "in_category", "linked", "keep", link=link(direction=direction))
+    assert rows(run(rec, keep, user=None, ask={"viewing_item": viewing})) == expected
+
+
+def test_pairs_of_the_purchases(rec):
+    """U0 bought an A item: its pairs are the B items. U2 bought nothing: the rule is left out (4.5)."""
+    out = rule("산 것의 짝 빼기", "in_category", "linked", "exclude", link=link(source="purchased"))
+    assert rows(run(rec, out)) == [1, 4]
+    assert rows(run(rec, out, user="U2")) == [0, 1, 2, 3, 4, 5]
+
+
+def test_pairs_of_fixed_values(rec):
+    front = rule("A의 짝 앞으로", "in_category", "linked", "front", values=["A"], link=link(source="fixed"))
+    items = run(rec, front)
+    assert rows(items) == [2, 5, 3, 1, 4]                              # as "B 앞으로" in test_front
+    assert [it["applied"] for it in items] == [["A의 짝 앞으로"]] * 3 + [[], []]
+
+
+def test_a_viewing_item_with_no_value_leaves_the_rule_out(rec):
+    """Item 4 has no category: no pairs, and the rule's if_missing is left out too. Scores: 0 3, 1 4, 2 4, 3 6, 5 1.5."""
+    out = rule("짝 빼기", "in_category", "linked", "exclude", link=link(), if_missing="exclude")
+    assert rows(run(rec, out, user=None, ask={"viewing_item": "0I4"})) == [3, 1, 2, 0, 5]
+
+
+def test_families(rec):
+    """Viewing item 3 (Cherry, Walnut) gives the family Brown, which items 0, 1 and 5 have (3 is the viewing item).
+    Scores for item 3's vector (0, 3): 0 0, 1 3, 2 3, 4 6, 5 1.5; very_strong adds 1.2 x the one-item spread."""
+    up = rule("같은 계열 올리기", "has_color", "linked", "boost", level="very_strong",
+              link=link("shade_of", mode="family"))
+    items = run(rec, up, user=None, ask={"viewing_item": "0I3"})
+    assert rows(items) == [1, 5, 4, 0, 2]
+    assert [it["applied"] for it in items] == [["같은 계열 올리기"]] * 2 + [[]] + [["같은 계열 올리기"]] + [[]]
+    assert items[0]["score"] == pytest.approx(3 + 1.2 * ONE_ITEM_SPREAD)
+
+
+def test_a_value_with_no_tail_is_its_own_family(rec):
+    """Viewing item 5 (Brown): the family Brown, which Cherry and Walnut belong to. Every item scores 1.5."""
+    up = rule("같은 계열 올리기", "has_color", "linked", "boost", level="very_strong",
+              link=link("shade_of", mode="family"))
+    assert rows(run(rec, up, user=None, ask={"viewing_item": "0I5"})) == [0, 1, 3, 2, 4]
+
+
+# ---------------------------------------------------------------- scale, except
+
+@pytest.mark.parametrize("scale, share", [
+    (None, {0: 1, 2: 1, 3: 1}),
+    ("share", {0: 1, 2: 1, 3: 0.5}),             # item 3 has Cherry and Walnut: one of its two values matches
+    ("share_larger", {0: 1, 2: 0.5, 3: 0.5}),    # the target has two values: item 2 has one of them
+])
+def test_scale(rec, scale, share):
+    """U2 scores items 0-4 at 3, item 5 at 1. Target White and Cherry: items 0 (Cherry, White), 2 (White), 3 (Cherry)."""
+    up = rule("흰색, 체리 올리기", "has_color", "fixed", "boost", values=["White", "Cherry"], level="very_strong",
+              **({"scale": scale} if scale else {}))
+    scores = {int(it["item_id"][2:]): it["score"] for it in run(rec, up, user="U2")}
+    step = DEFAULT_LEVELS["very_strong"] * SPREAD
+    assert scores == pytest.approx({0: 3 + share[0] * step, 1: 3, 2: 3 + share[2] * step, 3: 3 + share[3] * step,
+                                    4: 3, 5: 1})
+
+
+@pytest.mark.parametrize("scale, expected, score_3", [
+    ("share", [1, 2, 5, 3, 4], 5.4),             # items 1, 2, 3, 5 have one family each, in the target
+    ("share_larger", [1, 2, 5, 4, 3], 2.7),      # the target has two families (Brown, White): half
+])
+def test_scale_counts_families(rec, scale, expected, score_3):
+    """Viewing item 0 (Cherry, White): families Brown and White. Scores for (3, 0): 1 6, 2 6, 3 0, 4 3, 5 1.5."""
+    up = rule("같은 계열 올리기", "has_color", "linked", "boost", level="very_strong", scale=scale,
+              link=link("shade_of", mode="family"))
+    items = run(rec, up, user=None, ask={"viewing_item": "0I0"})
+    assert rows(items) == expected and items[expected.index(3)]["score"] == pytest.approx(score_3)
+
+
+@pytest.mark.parametrize("user, expected", [
+    ("U0", [1, 2, 4, 5, 3]),     # bought an A item: A is left out of the values, nothing goes
+    ("U1", [2]),                 # bought B items (and 4, no category): the A items 0, 1, 5 go
+    ("U2", [2, 3, 4]),           # bought nothing: the rule applies as written (4.3)
+])
+def test_except_purchased(rec, user, expected):
+    out = rule("A 빼기 (산 사람은 두기)", "in_category", "fixed", "exclude", values=["A"], **{"except": ["purchased"]})
+    assert rows(run(rec, out, user=user)) == expected
+
+
+# ---------------------------------------------------------------- the fill of the limits (4.2)
+
+@pytest.mark.parametrize("category, n, expected", [
+    ({"fill": 2}, 10, [0, 4, 2, 1, 3, 5]),
+    ({"fill": 2}, 3, [0, 4, 2]),
+    ({}, 10, [0, 4, 2]),            # 1 and 5 break a limit without fill: gone; 3 breaks it after pass 1: gone
+])
+def test_fill(rec, category, n, expected):
+    """U2's order is 0 1 2 3 4 5. One per category and one per color: 0 goes in; 1 (A again), 2 (White again),
+    3 (Cherry again) and 5 (A again) are held; 4 has neither. Pass 1 lifts the color limit: 2 goes in (the first B),
+    1, 3 and 5 still break the category limit. Pass 2 lifts the category limit."""
+    limits = [rule("카테고리당 1개", "in_category", "list", "limit", max=1, **category),
+              rule("색당 1개", "has_color", "list", "limit", max=1, fill=1)]
+    assert rows(run(rec, *limits, user="U2", n=n)) == expected
+
+
+@pytest.mark.parametrize("ratio, n, expected", [
+    (None, 10, [0, 2, 4, 1, 5, 3]),   # 1 (A again) waits for the fill pass
+    (0.9, 10, [0, 2, 1, 4, 5, 3]),    # before 4: 1 < 0.9 x 2 (item 1's score), so 1 goes in first, over the max
+    (0.9, 4, [0, 2, 1, 4]),
+    (0.4, 10, [0, 2, 4, 1, 5, 3]),    # 1 is not below 0.4 x 2
+])
+def test_except_ratio(rec, ratio, n, expected):
+    """Query (1, 0): scores 0 3, 1 2, 2 2, 3 0, 4 1, 5 0.5, so the order is 0 1 2 4 5 3. One per category."""
+    limit = rule("카테고리당 1개", "in_category", "list", "limit", max=1, fill=1,
+                 **({"except_ratio": ratio} if ratio else {}))
+    assert rows(run(rec, limit, user=None, n=n, ask={"query_vector": [1, 0], "vector_model": MODEL_VERSION})) == expected
+
+
+def test_no_exception_for_a_score_not_above_zero(rec):
+    """Query (-1, 0): scores 0 -3, 1 -2, 2 -2, 3 0, 4 -1, 5 -0.5. 3 goes in, 5 is held (B again). Before 4:
+    -1 < 0.9 x -0.5, but the held item's score is not above 0, so no exception."""
+    limit = rule("카테고리당 1개", "in_category", "list", "limit", max=1, fill=1, except_ratio=0.9)
+    assert rows(run(rec, limit, user=None, n=3, ask={"query_vector": [-1, 0], "vector_model": MODEL_VERSION})) == [3, 4, 1]

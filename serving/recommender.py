@@ -12,14 +12,16 @@ and the viewing item, always.
 The rules run on every item, not on a cut list (1.1, chapter 4):
     exclude, keep             drop items (in any order)
     boost, penalize           add or take the level's multiplier (the spec's levels) x the basis's score spread
-                              (summed over rules)
+                              (summed over rules); with scale, x the item's share of the target values
     front                     items a front rule matches go before the others; an upper rule before a lower one
-    limit                     last, while filling the list from the top: skip an item one of whose values is
-                              already in the list `max` times
+    limit                     last, while filling the list from the top: an item one of whose values is already in
+                              the list `max` times waits (fill) or goes; except_ratio lets a waiting item in early
+                              (fill())
 Equal places keep the model's order: higher score first, then the smaller item row.
-A rule with nothing to compare with is left out, its if_missing too (4.5): compare_to purchased when nothing was
-bought, compare_to viewing when no item is viewed or it has no value for the relation, and a keep rule whose
-values to keep are none (the purchases have no value for the relation).
+The target values (4.3): ① the bought items' values, ③ the viewing item's, ④ the spec's (less the bought items'
+values with except purchased), ⑤ the values linked to one of those (pair) or their families (family).
+A rule with nothing to compare with is left out, its if_missing too (4.5): ① when nothing was bought, ③ when no
+item is viewed or it has no value for the relation (⑤ as its from), and a keep rule whose values to keep are none.
 """
 
 from pathlib import Path
@@ -108,6 +110,36 @@ class Recommender:
         """The basis of a request (request.basis_of; RequestError)."""
         return basis_of(self.bundle, **request)
 
+    def base_values(self, rule, source: str, basis: Basis) -> np.ndarray | None:
+        """The values of the rule's relation that `source` (purchased ①, viewing ③, fixed ④) gives, or None when
+        there is nothing to compare with (4.5): nothing bought; no viewing item, or it has no value."""
+        attrs = self.attributes
+        rel = attrs.relations[rule.relation]
+        if source == "purchased":
+            return rel.values_of(basis.purchased, attrs.n_aux) if basis.purchased.size else None
+        if source == "viewing":
+            if basis.viewing is None:
+                return None
+            values = rel.values_of(np.array([basis.viewing]), attrs.n_aux)
+            return values if values.any() else None
+        values = attrs.mask(rule.values)
+        if "purchased" in rule.excepts and basis.purchased.size:
+            values &= ~rel.values_of(basis.purchased, attrs.n_aux)      # e.g. the audiences the user bought for
+        return values
+
+    def target(self, rule, basis: Basis) -> tuple | None:
+        """(the relation the items are compared on, the target values) of a rule that is not a limit, or None when
+        it has nothing to compare with (4.5). ⑤ (4.3): pairs of the base values, or both sides in families."""
+        attrs, link = self.attributes, rule.link
+        base = self.base_values(rule, link.source if link else rule.compare_to, basis)
+        if base is None:
+            return None
+        if link is None:
+            return attrs.relations[rule.relation], base
+        if link.mode == "pair":
+            return attrs.relations[rule.relation], attrs.linked(link.relation, base, link.direction)
+        return attrs.family_relation(rule.relation, link.relation), attrs.family_of(link.relation, base)
+
     def rank(self, basis: Basis, spec: Spec, n: int) -> list:
         """The top n items for `basis` under `spec` (3.5): (item row, model score, score after the rules, names of
         the rules that placed it: keep, front, boost and penalize rules it matches)."""
@@ -122,28 +154,19 @@ class Recommender:
         spread = self.spreads[basis.spread_kind]
         fronts, placed, limits = [], [], []
         for rule in spec.rules:
-            rel = attrs.relations[rule.relation]
             if rule.action == "limit":
-                target = None
-            elif rule.compare_to == "purchased":
-                if not basis.purchased.size:
-                    continue                 # nothing bought: nothing to compare with (4.5)
-                target = rel.values_of(basis.purchased, attrs.n_aux)
-            elif rule.compare_to == "viewing":
-                if basis.viewing is None:
-                    continue                 # no item on screen (4.5)
-                target = rel.values_of(np.array([basis.viewing]), attrs.n_aux)
-                if not target.any():
-                    continue                 # the viewing item has no value for the relation (4.5)
-            else:
-                target = attrs.mask(rule.values)
+                if rule.if_missing == "exclude":
+                    keep &= attrs.relations[rule.relation].has_value
+                limits.append(rule)
+                continue
+            found = self.target(rule, basis)
+            if found is None:
+                continue                     # nothing to compare with: not applied, if_missing neither (4.5)
+            rel, target = found
             if rule.action == "keep" and not target.any():
                 continue                     # no value to keep by: not applied
             if rule.if_missing == "exclude":
                 keep &= rel.has_value
-            if rule.action == "limit":
-                limits.append(rule)
-                continue
             match = rel.matches(target)
             if rule.action == "exclude":
                 keep &= ~match
@@ -154,28 +177,77 @@ class Recommender:
             elif rule.action == "front":
                 fronts.append(match)
             else:
-                adjusted[match] += (1 if rule.action == "boost" else -1) * spec.levels[rule.level] * spread
+                step = (1 if rule.action == "boost" else -1) * spec.levels[rule.level] * spread
+                share = rel.share(target, rule.scale == "share_larger") if rule.scale else 1.0
+                adjusted[match] += (step * share)[match] if rule.scale else step
         candidates = np.flatnonzero(keep)
         order = candidates[np.lexsort([candidates, -adjusted[candidates], *[~f[candidates] for f in reversed(fronts)]])]
         return [(i, float(scores[i]), float(adjusted[i]), [name for name, match in placed if match[i]])
-                for i in self.fill(order, limits, n)]
+                for i in self.fill(order, limits, n, adjusted)]
 
-    def fill(self, order: np.ndarray, limits: list, n: int) -> list:
-        """The first n items of `order` that the limit rules let in."""
+    def fill(self, order: np.ndarray, limits: list, n: int, score: np.ndarray) -> list:
+        """The list, filled from the top of `order` under the limit rules (4.2):
+            1. items in order; one that would break a limit without fill is dropped, one that breaks only limits
+               with fill is put aside (deferred)
+            2. before each item goes in: the best deferred item held only by a limit with except_ratio goes in
+               first (over that limit's max) when the item's score < ratio x its score (> 0); again and again
+            3. when the order runs out short of n: fill pass k = 1, 2, ... lifts the limits with fill <= k and
+               puts the deferred items in, in order, as far as the other limits allow
+        The list is in the order the items went in."""
         if not limits:
             return order[:n].tolist()
         rels = [self.attributes.relations[rule.relation] for rule in limits]
         counts = [np.zeros(self.attributes.n_aux, dtype=np.int64) for _ in limits]
-        chosen = []
-        for i in order.tolist():
-            values = [rel.values(i) for rel in rels]
-            if any((count[v] >= rule.max).any() for v, count, rule in zip(values, counts, limits)):
-                continue
-            for v, count in zip(values, counts):
-                count[v] += 1
+        lifted = [False] * len(limits)
+        ratios = [j for j, rule in enumerate(limits) if rule.except_ratio is not None]
+        chosen, deferred = [], []            # deferred: in order, best first
+
+        def broken(i: int) -> list:
+            return [j for j, rule in enumerate(limits)
+                    if not lifted[j] and (counts[j][rels[j].values(i)] >= rule.max).any()]
+
+        def put(i: int) -> None:
+            for rel, count in zip(rels, counts):
+                count[rel.values(i)] += 1
             chosen.append(i)
+
+        def exception(i: int) -> int | None:
+            """The deferred item to put in before i, by a limit's except_ratio, or None. (Item i itself is never
+            held by that limit: it would be deferred too.)"""
+            best = None
+            for j in ratios:
+                held = next((d for d in deferred if broken(d) == [j]), None)
+                if (held is not None and score[held] > 0 and score[i] < limits[j].except_ratio * score[held]
+                        and (best is None or deferred.index(held) < deferred.index(best))):
+                    best = held
+            return best
+
+        for i in order.tolist():
             if len(chosen) == n:
                 break
+            held_by = broken(i)
+            if held_by:
+                if all(limits[j].fill is not None for j in held_by):
+                    deferred.append(i)
+                continue
+            while len(chosen) < n and (d := exception(i)) is not None:
+                deferred.remove(d)
+                put(d)
+            if len(chosen) < n:
+                put(i)
+        passes = sorted({rule.fill for rule in limits if rule.fill is not None})
+        for k in passes:
+            if len(chosen) == n or not deferred:
+                break
+            lifted = [lifted[j] or (rule.fill is not None and rule.fill <= k) for j, rule in enumerate(limits)]
+            waiting = []
+            for d in deferred:
+                held_by = broken(d)
+                if len(chosen) < n and not held_by:
+                    put(d)
+                elif held_by and all(limits[j].fill is not None for j in held_by):
+                    waiting.append(d)
+            deferred = waiting
         return chosen
 
     def recommend(self, user_id: str | None = None, n: int | None = None, *, user_items=None, user_item_weights=None,

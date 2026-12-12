@@ -63,7 +63,7 @@ def request_of(a: argparse.Namespace) -> dict:
 def summary(rec: Recommender, seconds: float) -> str:
     b, spec = rec.bundle, rec.spec
     sample_users = len({s.user_row for s in b.samples})
-    rules = "".join(f"\n  {k}. {r.name} ({r.relation}, {r.compare_to}, {r.action})" for k, r in enumerate(spec.rules, 1))
+    rules = "".join(f"\n  {k}. {r.name} ({r.summary()})" for k, r in enumerate(spec.rules, 1))
     spreads = ", ".join(f"{name} {rec.spreads[kind]:.3f}" for kind, name in SPREADS.items())
     return "\n".join([
         f"묶음: {b.folder}",
