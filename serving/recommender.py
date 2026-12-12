@@ -46,6 +46,7 @@ from serving.spec import EMPTY, Spec, load_spec
 
 MAX_N = 100
 MAX_CANDIDATES = 1000           # score_items
+MAX_INPUT_VALUES_SHOWN = 100    # input_info: more values than this -> their count only
 LAYOUTS = ("list", "rows")
 SAMPLE_TOLERANCE = 1e-6     # sample_scores.csv rounds to 6 decimals (off by 5e-7 at most): within this is the same
 SPREAD_RANK = 20            # score spread: median of (rank 1 score - rank 20 score), the left-out items not ranked
@@ -106,6 +107,30 @@ class Recommender:
     def attributes_version(self) -> str | None:
         """The attribute file's label (sha256, 12 characters), or None."""
         return self.attribute_file.label if self.attribute_file else None
+
+    def input_info(self) -> list:
+        """The request inputs the spec uses (MCP server design 3.5), in order: name, the rules that use it, the
+        values it takes (the map's keys; else the names of the rule relation's values, or with ⑤ from request the
+        link's base values: its heads, and its tails too unless forward) or None when there are more than
+        MAX_INPUT_VALUES_SHOWN, and their count."""
+        attrs, found = self.attributes, {}
+        for rule in self.spec.rules:
+            if not rule.input:
+                continue
+            info = found.setdefault(rule.input, {"rules": [], "values": set()})
+            info["rules"].append(rule.name)
+            if rule.mapping is not None:
+                info["values"] |= set(rule.mapping)
+                continue
+            if rule.link is not None and rule.link.source == "request":
+                pairs = attrs.links[rule.link.relation]
+                ks = pairs[:, 0] if rule.link.mode == "pair" and rule.link.direction == "forward" else pairs.ravel()
+            else:
+                ks = attrs.relations[rule.relation].auxs
+            info["values"] |= {attrs.names[k] for k in np.unique(ks).tolist()}
+        return [{"name": name, "rules": info["rules"], "value_count": len(info["values"]),
+                 "values": sorted(info["values"]) if len(info["values"]) <= MAX_INPUT_VALUES_SHOWN else None}
+                for name, info in found.items()]
 
     @property
     def spread(self) -> float:

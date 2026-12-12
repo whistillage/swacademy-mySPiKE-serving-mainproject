@@ -1,4 +1,5 @@
-"""The rule-only attribute file (serving/attributes.py, harness design 5.2), the request's inputs (⑥, 4.4), a viewing
+"""The rule-only attribute file (serving/attributes.py, harness design 5.2), the request's inputs (⑥, 4.4) and what
+list_domains shows of them, a viewing
 item outside the bundle (3.2), query_scale and skip_items (4.2) and the photo spread (3.4), on the tiny bundle of
 fake_bundle.py.
 
@@ -187,6 +188,27 @@ def test_except_request(rec):
                **{"except": ["request"]})
     assert rows(ask(rec, out, inputs={"keep_category": ["B"]})) == [2, 4, 3]   # only A goes
     assert rows(ask(rec, out)) == [4]                                   # no input: nothing taken out of the values
+
+
+def test_input_info(rec, monkeypatch):
+    """What list_domains shows of the inputs (MCP server design 3.5): the map's keys, the relation's values, or with
+    ⑤ from the request the link's base values (forward: its heads only); one name used by two rules is listed once."""
+    rec.spec = check({"version": "t", "list_length": 10, "rules": [
+        CATEGORY, TONE, rule("요청 카테고리 올리기", "in_category", "request", "boost", input="category", level="weak"),
+        rule("요청의 짝 앞으로", "in_category", "linked", "front", input="room",
+             link={"relation": "pairs_with", "from": "request", "mode": "pair"}),
+        rule("목표의 색 앞으로", "has_color", "linked", "front", input="goal",
+             link={"relation": "warm_colors", "from": "request", "mode": "pair", "direction": "forward"}),
+        rule("A 빼기", "in_category", "fixed", "exclude", values=["A"])]}, rec.attributes)
+    assert rec.input_info() == [
+        {"name": "category", "rules": ["요청 카테고리만", "요청 카테고리 올리기"], "value_count": 2, "values": ["A", "B"]},
+        {"name": "tone", "rules": ["요청 색 앞으로"], "value_count": 2, "values": ["plain", "warm"]},
+        {"name": "room", "rules": ["요청의 짝 앞으로"], "value_count": 2, "values": ["A", "B"]},
+        {"name": "goal", "rules": ["목표의 색 앞으로"], "value_count": 1, "values": ["goal:cozy"]}]
+    monkeypatch.setattr("serving.recommender.MAX_INPUT_VALUES_SHOWN", 1)    # too many to list: the count only
+    assert [i["values"] for i in rec.input_info()] == [None, None, None, ["goal:cozy"]]
+    rec.spec = check({"version": "t", "list_length": 10, "rules": []}, rec.attributes)
+    assert rec.input_info() == []
 
 
 # ---------------------------------------------------------------- a viewing item outside the bundle (3.2)
