@@ -18,6 +18,7 @@ The Claude use of a failed message is logged by itself (its tokens are spent all
 """
 
 import logging
+import os
 import time
 from dataclasses import dataclass
 
@@ -41,13 +42,19 @@ MAX_TOOL_CALLS = 4
 MAX_ASKS = 2
 CLAUDE_TIMEOUT = 20.0
 ASK_RESULT = "사이트의 다음 메시지가 아래에 있다."
+ASK_AFTER_RESULT = ("이 메시지에서 이미 추천 결과를 받았습니다. 되묻지 말고 답 글로 끝내세요. 더 좁히고 싶은 조건이 있으면 "
+                    "답 글에서 물어보세요")
 REFUSAL_TEXT = "그 요청에는 답할 수 없어요. 상품 추천이라면 도와드릴게요."
 SEARCH = ("recommend", "score_items")
 
 
 def make_client() -> anthropic.AsyncAnthropic:
-    """The Claude API client: credentials from the environment (ANTHROPIC_API_KEY)."""
-    return anthropic.AsyncAnthropic(timeout=CLAUDE_TIMEOUT, max_retries=1)
+    """The Claude API client: credentials from the environment (ANTHROPIC_API_KEY). A key not scoped to one workspace
+    needs the workspace on every request: ANTHROPIC_WORKSPACE_ID, sent as the anthropic-workspace-id header (the SDK
+    does not send it for an API key by itself)."""
+    workspace = os.environ.get("ANTHROPIC_WORKSPACE_ID", "").strip()
+    return anthropic.AsyncAnthropic(timeout=CLAUDE_TIMEOUT, max_retries=1,
+                                    default_headers={"anthropic-workspace-id": workspace} if workspace else None)
 
 
 def has_credentials(client) -> bool:
@@ -64,13 +71,18 @@ class Setup:
 
 
 class Stats:
-    """What a message cost, for its log line (design 4.8): never the words or the data."""
+    """What a message cost, for its log line (design 4.8): never the words or the data. The trace (Claude's tool calls
+    with their inputs, and its own text) is kept apart: it goes only to the test-only dialogue file."""
 
     def __init__(self):
         self.calls = 0
         self.tokens = {"in": 0, "out": 0, "cache_read": 0, "cache_write": 0}
         self.tools: list = []
         self.notes: dict = {}
+        self.trace: dict = {"calls": []}
+
+    def traced(self, name: str, given: dict, outcome: str) -> None:
+        self.trace["calls"].append({"tool": name, "input": dict(given), "outcome": outcome})
 
     def usage(self, u) -> None:
         self.calls += 1
@@ -123,44 +135,49 @@ class ClaudeBrain:
         asked = conversation.asked.get(task_id, 0)
         turn = [{"role": "user", "content": [*conversation.owed, {"type": "text", "text": turn_text(
             request.text, conversation.data, asked)}]}]
-        result, calls = None, 0
+        result = conversation.results.get(task_id)          # the task's, from before an ask
+        calls, found = 0, False                              # found: a good result in this message
         for _ in range(self.max_tool_calls + 2):
             response = await self.create(setup, conversation.messages + turn, stats)
             if response.stop_reason == "refusal":
                 details = getattr(response, "stop_details", None)
-                stats.notes["refusal"] = getattr(details, "category", None) or "-"
-                return Answer(COMPLETED, REFUSAL_TEXT, {"kind": "none", "warnings": []}, stats.out())
+                stats.notes["refusal"] = stats.trace["refusal"] = getattr(details, "category", None) or "-"
+                return Answer(COMPLETED, REFUSAL_TEXT, {"kind": "none", "warnings": []}, stats.out(), stats.trace)
             turn.append({"role": "assistant", "content": response.content})
             uses = [b for b in response.content if b.type == "tool_use"]
             if not uses:
-                self.commit(conversation, turn, [])
+                self.commit(conversation, turn, [], task_id, result)
                 return self.finish("".join(b.text for b in response.content if b.type == "text"), result, stats)
             results, ask = [], None
             for use in uses:
                 given = use.input if isinstance(use.input, dict) else {}
                 if use.name == "ask":
-                    problem = ask_problem(given, asked, MAX_ASKS, ask is not None)
+                    problem = ASK_AFTER_RESULT if found else ask_problem(given, asked, MAX_ASKS, ask is not None)
                     if problem is None:
                         ask = given
                     results.append(tool_result(use.id, problem or ASK_RESULT, error=problem is not None))
+                    stats.traced(use.name, given, problem or "asked")
                 elif use.name not in SEARCH:
                     results.append(tool_result(use.id, f"모르는 도구입니다: {use.name}", error=True))
+                    stats.traced(use.name, given, "unknown tool")
                 elif calls >= self.max_tool_calls:
                     results.append(tool_result(use.id, f"이 메시지의 도구 호출 한도({self.max_tool_calls}번)를 다 "
                                                        f"썼습니다. 가진 결과로 답하세요", error=True))
+                    stats.traced(use.name, given, "over the limit")
                 else:
                     calls += 1
                     block, got = await self.call(mcp, setup, use.id, use.name, given, conversation.data, stats)
                     results.append(block)
-                    result = got or result
+                    if got is not None:
+                        result, found = got, True
             if ask is not None:
-                self.commit(conversation, turn, results)        # the results go with the site's next message
-                return Answer(INPUT_REQUIRED, ask["question"].strip(), asked_for(ask), stats.out())
+                self.commit(conversation, turn, results, task_id, result)   # the results go with the site's next message
+                return Answer(INPUT_REQUIRED, ask["question"].strip(), asked_for(ask), stats.out(), stats.trace)
             turn.append({"role": "user", "content": results})
         log.warning("Claude가 도구 부르기를 멈추지 않아 가진 결과로 끝냈습니다 (%s, 작업 %s)", key_prefix(site.key),
                     task_id[:8])
         stats.notes["rounds_limit"] = 1
-        self.commit(conversation, turn, [])
+        self.commit(conversation, turn, [], task_id, result)
         return self.finish("", result, stats)
 
     async def setup(self, mcp: Session, site: SiteKey) -> Setup:
@@ -195,26 +212,32 @@ class ClaudeBrain:
             args, keep = fill(name, given, data, setup.domains)
         except ToolInputError as e:
             stats.tool(name, "input", start)
+            stats.traced(name, given, f"input: {e}")
             return tool_result(use_id, str(e), error=True), None
         out = await mcp.call(name, args)
         if not out.ok:
             stats.tool(name, "error", start)
+            stats.traced(name, given, f"error: {out.error}")
             return tool_result(use_id, out.error, error=True), None
         result = from_recommend(out.data) if name == "recommend" else \
             from_scores(out.data, keep or setup.list_lengths[args["domain"]])
         stats.tool(name, "ok", start)
+        stats.traced(name, given, "ok")
         return tool_result(use_id, for_claude(result)), result
 
     @staticmethod
-    def commit(conversation: Conversation, turn: list, owed: list) -> None:
+    def commit(conversation: Conversation, turn: list, owed: list, task_id: str, result: Result | None) -> None:
         conversation.messages.extend(turn)
         conversation.owed = owed
         conversation.brain_turns += 1
+        if result is not None:
+            conversation.results[task_id] = result
 
     @staticmethod
     def finish(text: str, result: Result | None, stats: Stats) -> Answer:
         final, replaced = check_text(text, result)
         if replaced:
             stats.notes["text_replaced"] = 1
+        stats.trace["text"] = text                       # Claude's own, before the check
         data = dict(result.data) if result is not None else {"kind": "none", "warnings": []}
-        return Answer(COMPLETED, final, data, stats.out())
+        return Answer(COMPLETED, final, data, stats.out(), stats.trace)

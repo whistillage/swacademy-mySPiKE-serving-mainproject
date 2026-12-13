@@ -1,7 +1,8 @@
 """What the agent answers (agent·A2A design 3.4, chapter 4): the Brain interface, and its answers.
 
 The executor (agent/executor.py) checks the request and keeps the conversation; a brain decides what to do with the
-words: call the MCP tools, ask back, or answer. The server's brain is Claude's (agent/claude_brain.py). NoBrain
+words: call the MCP tools, ask back, or answer. An answer's trace (what Claude called, with which inputs) holds the
+customer's data: it goes only to the test-only dialogue file, never to the log. The server's brain is Claude's (agent/claude_brain.py). NoBrain
 fails every request as llm_unavailable (the chatbot then says it cannot recommend now): the app's default, for tests
 of the A2A side.
 
@@ -27,6 +28,7 @@ class Answer:
     text: str                    # for the customer (completed), the question (input required), FAIL_TEXT (failed)
     data: dict = field(default_factory=dict)
     stats: dict = field(default_factory=dict)       # for the log line: Claude calls, tokens, tool calls (9-3)
+    trace: dict = field(default_factory=dict)       # Claude's tool calls and text, for the dialogue file only (9-4)
 
     @classmethod
     def failed(cls, code: str, stats: dict | None = None) -> "Answer":

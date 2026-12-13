@@ -22,8 +22,9 @@ import a2a_server
 import agent.claude_brain as claude_brain
 import mcp_server
 from agent.brain import FAIL_TEXT
-from agent.claude_brain import ASK_RESULT, REFUSAL_TEXT, ClaudeBrain
+from agent.claude_brain import ASK_AFTER_RESULT, ASK_RESULT, REFUSAL_TEXT, ClaudeBrain
 from agent.conversation import Conversations
+from agent.executor import DialogueFile
 from agent.mcp_link import McpLink
 from agent.prompt import turn_text
 from agent.results import EMPTY_TEXT, NONE_TEXT, check_text, from_recommend, from_scores
@@ -52,11 +53,11 @@ async def mcp_link(domains):
 
 
 @contextlib.asynccontextmanager
-async def agent_for(domains, fake, key=KEY_C, timeout=30.0, link=None, conversations=None):
+async def agent_for(domains, fake, key=KEY_C, timeout=30.0, link=None, conversations=None, dialogues=None):
     """send(message) -> the task, from a site with `key`, and the brain (its link)."""
     async with mcp_link(domains) as own:
         brain = ClaudeBrain(fake, link or own)
-        app = a2a_server.build_app(KEYS, brain, conversations=conversations, timeout=timeout)
+        app = a2a_server.build_app(KEYS, brain, conversations=conversations, timeout=timeout, dialogues=dialogues)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE,
                                      headers={"Authorization": f"Bearer {key}"}) as http:
             client = await create_client(BASE, ClientConfig(httpx_client=http, streaming=False))
@@ -67,12 +68,12 @@ async def agent_for(domains, fake, key=KEY_C, timeout=30.0, link=None, conversat
             yield send, brain
 
 
-def talk(domains, fake, *messages, key=KEY_C, timeout=30.0, link=None, holder=None):
+def talk(domains, fake, *messages, key=KEY_C, timeout=30.0, link=None, holder=None, dialogues=None):
     """Send the messages in turn (a message may be a function of the tasks so far): the tasks, the conversations."""
     conversations = Conversations()
 
     async def go():
-        async with agent_for(domains, fake, key, timeout, link, conversations) as (send, brain):
+        async with agent_for(domains, fake, key, timeout, link, conversations, dialogues) as (send, brain):
             if holder is not None:
                 holder["link"] = brain.link
             tasks = []
@@ -277,6 +278,60 @@ def test_calls_the_agent_cannot_make_go_back_to_claude(domains):
     assert errors[2]["content"] == "모르는 도구입니다: search"
 
 
+def test_no_ask_after_a_result(domains):
+    """9-4: Claude asked back right after its list (a follow-up question): the ask is refused, it answers instead."""
+    fake = FakeClaude(reply(use("recommend", domain="toy", user_id="U0"),
+                            use("ask", question="더 원하는 조건이 있나요?", needs=["clarify"])),
+                      say("좋아하신 상품들과 비슷한 「Item 1」이에요. 원하는 조건이 있으면 말씀해 주세요."))
+    [task], conversations = talk(domains, fake, msg("추천해 줘", {"user_id": "U0"}))
+    assert task.status.state == DONE and answer(task)[1]["kind"] == "list"
+    ok, refused = fake.calls[1]["messages"][-1]["content"]
+    assert "is_error" not in ok and refused["is_error"] and refused["content"] == ASK_AFTER_RESULT
+    assert only(conversations).asked == {}
+
+
+def test_a_result_before_an_ask_stays_the_tasks(domains):
+    """9-4: the answer's data is the task's last good result, also when it came in the message that asked back."""
+    fake = FakeClaude(reply(use("ask", question="취향을 더 알려 주세요.", needs=["clarify"]),
+                            use("recommend", domain="toy", user_id="U0")),
+                      say("좋아하신 상품들과 비슷한 「Item 1」이에요."))
+    (first, second), conversations = talk(domains, fake, msg("추천해 줘", {"user_id": "U0"}), reply_to("그냥 보여 주세요"))
+    assert (first.status.state, second.status.state) == (ASKED, DONE)
+    assert answer(second) == ("좋아하신 상품들과 비슷한 「Item 1」이에요.", answer(second)[1])
+    assert answer(second)[1]["kind"] == "list" and answer(second)[1]["basis"] == "user_id"
+    assert list(only(conversations).results) == [first.id]
+
+
+def test_the_trace_goes_to_the_dialogue_file_only(domains, tmp_path, caplog):
+    """9-4: what Claude called, with its inputs and how each call went, and its own text; never in the log."""
+    caplog.set_level("INFO")
+    path = tmp_path / "dialogues.jsonl"
+    fake = FakeClaude(reply(use("recommend", domain="toy", user_id="U9"), use("search", q="x")),
+                      reply(use("recommend", domain="toy", viewing_item="0I3")), say("보고 계신 상품과 가까운 「Item 9」예요."),
+                      reply(use("ask", question="빨간 후보를 보내 주세요.", needs=["candidates"], conditions="빨간색")))
+    talk(domains, fake, msg("비슷한 거", {"user_id": "U9", "viewing_item": "0I3"}), then("빨간 거"),
+         dialogues=DialogueFile(path))
+    first, second = [json.loads(line) for line in path.read_text().splitlines()]
+    assert (first["site"], first["state"], first["text"]) == ("comics", "completed", "비슷한 거")
+    assert first["data"] == {"user_id": "U9", "viewing_item": "0I3"}                   # the message's own
+    calls = first["trace"]["calls"]
+    assert [(c["tool"], c["input"]) for c in calls] == [("recommend", {"domain": "toy", "user_id": "U9"}),
+                                                        ("search", {"q": "x"}),
+                                                        ("recommend", {"domain": "toy", "viewing_item": "0I3"})]
+    assert calls[0]["outcome"].startswith("error: ") and "학습 데이터에 없는 사용자입니다: U9" in calls[0]["outcome"]
+    assert [c["outcome"] for c in calls[1:]] == ["unknown tool", "ok"]
+    assert first["trace"]["text"] == "보고 계신 상품과 가까운 「Item 9」예요."             # Claude's, before the check
+    assert first["answer"]["text"].startswith("추천 목록이에요: 1. 「Item 4」")             # the template replaced it
+    assert first["answer"]["data"]["basis"] == "viewing_item" and first["stats"]["claude"] == 3
+    assert second["state"] == "input_required" and second["trace"]["calls"] == [
+        {"tool": "ask", "input": {"question": "빨간 후보를 보내 주세요.", "needs": ["candidates"], "conditions": "빨간색"},
+         "outcome": "asked"}]
+    assert second["answer"] == {"text": "빨간 후보를 보내 주세요.",
+                                "data": {"needs": ["candidates"], "conditions": "빨간색", "mentions": []}}
+    ours = "\n".join(r.getMessage() for r in caplog.records if r.name == "a2a_server")
+    assert "요청 spk_comics_…" in ours and all(s not in ours for s in ("U9", "0I3", "빨간", "Item 9"))
+
+
 DATA = {"user_items": ["a", "b"], "user_item_weights": [5.0, 3.0], "candidates": ["c1", "c2"], "query_vector": [0.0, 3.0],
         "vector_model": "m1", "inputs": {"tone": ["warm"], "category": ["A"]}, "n": 4}
 
@@ -433,6 +488,16 @@ def test_no_claude_key(domains):
     fake = FakeClaude(say("x"), api_key=None)
     [task], _ = talk(domains, fake, msg("추천"))
     assert status(task)[1] == {"error": "llm_unavailable"} and fake.calls == []
+
+
+def test_the_workspace_goes_with_every_request(monkeypatch, tmp_path):
+    """A key not scoped to a workspace needs the anthropic-workspace-id header (the real API refused without it)."""
+    from fake_claude import no_credentials
+    no_credentials(monkeypatch, tmp_path)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    assert "anthropic-workspace-id" not in claude_brain.make_client().default_headers
+    monkeypatch.setenv("ANTHROPIC_WORKSPACE_ID", " wrkspc_test ")
+    assert claude_brain.make_client().default_headers["anthropic-workspace-id"] == "wrkspc_test"
 
 
 def free_port() -> int:

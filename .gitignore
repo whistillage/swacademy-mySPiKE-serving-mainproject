@@ -14,3 +14,6 @@ configs/keys.json
 .idea/
 .DS_Store
 Thumbs.db
+
+# Results of tools/dialogue_test.py (9-4): test dialogues in full
+runs/

@@ -12,11 +12,18 @@ turn the answer into the task's end state:
 The brain gets at most `timeout` seconds (timeout); an unexpected error is internal (logged with its trace). One log
 line per message: the site's key prefix, ids, state, error code, the context data's field names and sizes (never
 the values: they are the customer's history), the brain's stats and the time.
+
+For tests only (design 4.8, 9-4): a dialogue file gets every message in full, one JSON line each: the words, the
+context data, Claude's tool calls with their inputs, the answer. It holds the customers' words and history, so it is
+off unless asked for (a2a_server.py --save-dialogues).
 """
 
 import asyncio
+import datetime
+import json
 import logging
 import time
+from pathlib import Path
 
 from a2a.helpers import new_data_part, new_task, new_text_part
 from a2a.server.agent_execution import AgentExecutor, RequestContext
@@ -40,11 +47,24 @@ def sizes(data: dict) -> str:
     return ",".join(f"{k}:{len(v)}" if isinstance(v, (list, dict)) else k for k, v in data.items()) or "-"
 
 
+class DialogueFile:
+    """The test-only record of every message in full (JSON lines, added to the file)."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+
+    def write(self, record: dict) -> None:
+        with self.path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+
+
 class RecommendExecutor(AgentExecutor):
-    def __init__(self, brain: Brain, conversations: Conversations | None = None, timeout: float = TIMEOUT):
+    def __init__(self, brain: Brain, conversations: Conversations | None = None, timeout: float = TIMEOUT,
+                 dialogues: DialogueFile | None = None):
         self.brain = brain
         self.conversations = conversations if conversations is not None else Conversations()
         self.timeout = timeout
+        self.dialogues = dialogues
 
     async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
         start = time.monotonic()
@@ -62,6 +82,7 @@ class RecommendExecutor(AgentExecutor):
             await updater.reject(updater.new_agent_message([new_text_part(r.text, "text/plain"),
                                                             new_data_part({"error": r.code}, "application/json")]))
             self.log(site, task, "rejected", r.code, fields, {}, start)
+            self.record(site, task, "rejected", r.code, None, r.text, {"error": r.code}, {}, {}, start)
             return
         fields = sizes(request.data)
         conversation = self.conversations.get(site.site, task.context_id, site.domains)
@@ -76,13 +97,15 @@ class RecommendExecutor(AgentExecutor):
         except Exception:
             log.exception("에이전트 내부 오류 (%s, 작업 %s)", key_prefix(site.key), task.id)
             answer = Answer.failed("internal")
-        await self.finish(updater, answer, request.warnings)
+        data = await self.finish(updater, answer, request.warnings)
         if answer.state == INPUT_REQUIRED:
             conversation.asked[task.id] = conversation.asked.get(task.id, 0) + 1
-        self.log(site, task, answer.state, answer.data.get("error", "-") if answer.state == FAILED else "-", fields,
-                 answer.stats, start)
+        code = answer.data.get("error", "-") if answer.state == FAILED else "-"
+        self.log(site, task, answer.state, code, fields, answer.stats, start)
+        self.record(site, task, answer.state, code, request, answer.text, data, answer.trace, answer.stats, start)
 
-    async def finish(self, updater: TaskUpdater, answer: Answer, warnings: list) -> None:
+    async def finish(self, updater: TaskUpdater, answer: Answer, warnings: list) -> dict:
+        """End the task with the answer; the data sent."""
         data = dict(answer.data)
         if warnings and answer.state != FAILED:
             data["warnings"] = [*warnings, *data.get("warnings", [])]
@@ -94,6 +117,19 @@ class RecommendExecutor(AgentExecutor):
             await updater.requires_input(updater.new_agent_message(parts))
         else:
             await updater.failed(updater.new_agent_message(parts))
+        return data
+
+    def record(self, site, task, state: str, code: str, request, text: str, data: dict, trace: dict, stats: dict,
+               start: float) -> None:
+        """The message in full, to the dialogue file (tests only)."""
+        if self.dialogues is None:
+            return
+        self.dialogues.write({
+            "time": datetime.datetime.now().isoformat(timespec="seconds"), "site": site.site,
+            "context_id": task.context_id, "task_id": task.id, "state": state, "error": code,
+            "text": request.text if request else None, "data": request.data if request else None,
+            "answer": {"text": text, "data": data}, "trace": trace, "stats": stats,
+            "ms": round((time.monotonic() - start) * 1000)})
 
     async def cancel(self, context: RequestContext, event_queue: EventQueue) -> None:
         task = context.current_task

@@ -2,6 +2,7 @@
 
     .venv/bin/python a2a_server.py [--host 127.0.0.1] [--port 9302] [--keys configs/keys.json]
                                    [--mcp-url http://127.0.0.1:9301/mcp] [--model claude-haiku-5-5] [--effort LEVEL]
+                                   [--save-dialogues FILE]
 
 The agent card is at /.well-known/agent-card.json, open to all; its address is the one the caller used. Everything
 else needs a site's key (Authorization: Bearer, the MCP server's keys, serving/keys.py), or it gets HTTP 401 and no
@@ -15,6 +16,9 @@ server, requests that need it fail as mcp_unavailable.
 
 For the demo the sites' docker containers call http://host.docker.internal:9302/ (as for the MCP server, 9-1): run
 with --host 0.0.0.0.
+
+--save-dialogues is for tests only (tools/dialogue_test.py, 9-4): every message goes to the file in full, the
+customer's words and history included. The log never has them.
 
 Exit codes (when it does not start): 4 the key file is missing or has mistakes.
 """
@@ -42,7 +46,7 @@ from agent.brain import Brain, NoBrain
 from agent.card import agent_card
 from agent.claude_brain import EFFORTS, MODEL, ClaudeBrain, has_credentials, make_client
 from agent.conversation import Conversations
-from agent.executor import TIMEOUT, RecommendExecutor
+from agent.executor import TIMEOUT, DialogueFile, RecommendExecutor
 from agent.mcp_link import DEFAULT_URL, McpLink
 from serving.keys import DEFAULT_KEYS, Keys, KeysError, SiteKey, key_prefix, read_keys
 
@@ -107,9 +111,9 @@ async def card(request: Request) -> JSONResponse:
 
 
 def build_app(keys: Keys, brain: Brain | None = None, *, conversations: Conversations | None = None,
-              timeout: float = TIMEOUT) -> Starlette:
+              timeout: float = TIMEOUT, dialogues: DialogueFile | None = None) -> Starlette:
     """The A2A app: the card, and SendMessage (and the other A2A methods) at "/" for the sites' keys."""
-    executor = RecommendExecutor(brain or NoBrain(), conversations, timeout)
+    executor = RecommendExecutor(brain or NoBrain(), conversations, timeout, dialogues)
     handler = DefaultRequestHandler(agent_executor=executor, task_store=InMemoryTaskStore(),
                                     agent_card=agent_card(f"http://127.0.0.1:{DEFAULT_PORT}{RPC_PATH}"))
     routes = [Route(AGENT_CARD_WELL_KNOWN_PATH, card, methods=["GET"]),
@@ -126,6 +130,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--mcp-url", default=DEFAULT_URL, help=f"our MCP server (default: {DEFAULT_URL})")
     p.add_argument("--model", default=MODEL, help=f"the Claude model (default: {MODEL})")
     p.add_argument("--effort", choices=EFFORTS, help="Claude's effort (default: the model's own)")
+    p.add_argument("--save-dialogues", metavar="FILE", help="tests only: add every message in full to FILE (JSON "
+                                                            "lines: the words, the context data, Claude's tool calls). "
+                                                            "It holds the customers' words and history")
     return p.parse_args(argv)
 
 
@@ -143,7 +150,12 @@ def start(argv=None) -> Starlette | int:
     if not has_credentials(client):
         log.warning("Claude API 키가 없습니다 (ANTHROPIC_API_KEY): 요청은 모두 llm_unavailable로 실패합니다")
     log.info("Claude %s (effort %s), MCP 서버 %s", a.model, a.effort or "기본값", a.mcp_url)
-    return build_app(keys, ClaudeBrain(client, McpLink(a.mcp_url), model=a.model, effort=a.effort))
+    dialogues = None
+    if a.save_dialogues:
+        log.warning("시험용: 대화 내용(손님의 말, 참고 데이터, 도구 입력)을 모두 %s에 남깁니다", a.save_dialogues)
+        dialogues = DialogueFile(a.save_dialogues)
+    return build_app(keys, ClaudeBrain(client, McpLink(a.mcp_url), model=a.model, effort=a.effort),
+                     dialogues=dialogues)
 
 
 def main(argv=None) -> int:

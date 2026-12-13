@@ -4,6 +4,7 @@ transport), plain JSON-RPC for the wire format, and a real subprocess for one te
 set answers."""
 
 import asyncio
+import json
 import socket
 import subprocess
 import sys
@@ -23,6 +24,7 @@ import a2a_server
 from agent import request as agent_request
 from agent.brain import FAIL_TEXT, Answer, BrainError
 from agent.conversation import Conversations
+from agent.executor import DialogueFile
 from agent.request import read_request
 from fake_claude import clean_env, no_credentials
 from serving.config import ROOT
@@ -294,6 +296,23 @@ def test_the_log_has_no_values(caplog):
     assert all(s not in caplog.text for s in ("U_SECRET", "s_hidden", "비밀", KEY_C))
 
 
+def test_the_dialogue_file(tmp_path):
+    """Tests only (9-4): every message in full, a rejected one too; the key never."""
+    path = tmp_path / "dialogues.jsonl"
+    traced = Answer("completed", "답이에요.", {"kind": "none", "warnings": []}, {"claude": 1},
+                    {"calls": [{"tool": "recommend", "input": {"user_id": "U1"}, "outcome": "ok"}], "text": "답이에요."})
+    app, _ = app_with(traced, dialogues=DialogueFile(path))
+    exchange(app, KEY_C, message(text("비밀 이야기"), data({"user_id": "U_SECRET", "tag": "x"})),
+             message(data({"user_id": "U1"})))
+    first, second = [json.loads(line) for line in path.read_text().splitlines()]
+    assert (first["site"], first["state"], first["error"], first["text"]) == ("comics", "completed", "-", "비밀 이야기")
+    assert first["data"] == {"user_id": "U_SECRET"} and first["stats"] == {"claude": 1}
+    assert first["answer"] == {"text": "답이에요.", "data": {"kind": "none", "warnings": ["모르는 칸이라 무시했습니다: tag"]}}
+    assert first["trace"]["calls"][0]["input"] == {"user_id": "U1"} and first["ms"] >= 0
+    assert (second["state"], second["error"], second["text"], second["data"]) == ("rejected", "no_text", None, None)
+    assert KEY_C not in path.read_text()
+
+
 def test_conversations_expire():
     now = [0.0]
     convs = Conversations(idle_seconds=60, clock=lambda: now[0])
@@ -317,6 +336,9 @@ def test_start(tmp_path, caplog, monkeypatch):
     assert not isinstance(a2a_server.start(["--keys", str(keys), "--effort", "low"]), int)
     assert "키 comics (spk_comics_…): comics" in caplog.text and KEY_C not in caplog.text
     assert "Claude API 키가 없습니다" in caplog.text and "Claude claude-haiku-5-5 (effort low)" in caplog.text
+    assert "대화 내용" not in caplog.text
+    assert not isinstance(a2a_server.start(["--keys", str(keys), "--save-dialogues", str(tmp_path / "d.jsonl")]), int)
+    assert f"시험용: 대화 내용(손님의 말, 참고 데이터, 도구 입력)을 모두 {tmp_path / 'd.jsonl'}에 남깁니다" in caplog.text
 
 
 def test_the_agent_does_not_load_the_harness():

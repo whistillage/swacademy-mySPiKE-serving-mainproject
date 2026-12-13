@@ -7,7 +7,8 @@ agent asked for them join the earlier request).
 The brain's part (agent/claude_brain.py): its exchange with Claude (`messages`), only ever added to, never edited (the
 API checks that what came before a thinking block is unchanged); the system prompt and tools it was started with
 (`setup`, kept for the whole conversation for the same reason); the tool results its last turn still owes Claude
-(`owed`: an ask's result is the site's next message). After 20 messages the brain starts its exchange afresh (the
+(`owed`: an ask's result is the site's next message); each task's last good tool result (`results`: the answer's
+data, even when the task asked back after it, design 4.4). After 20 messages the brain starts its exchange afresh (the
 context data is kept).
 
 A conversation 30 minutes past its last message is dropped. Restarting the agent forgets every conversation.
@@ -34,7 +35,8 @@ class Conversation:
     setup: object = None                              # its system prompt and tools, fixed when its exchange starts
     messages: list = field(default_factory=list)      # its exchange with Claude, only added to
     owed: list = field(default_factory=list)          # tool results its last turn still owes
-    brain_turns: int = 0                              # messages in `messages` since it started
+    results: dict = field(default_factory=dict)       # task id -> the task's last good recommend / score_items
+    brain_turns: int = 0                             # messages in `messages` since it started
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)    # one message at a time
 
     def restart(self, setup) -> None:
