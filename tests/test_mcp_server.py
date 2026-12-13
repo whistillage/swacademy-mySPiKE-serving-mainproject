@@ -104,6 +104,9 @@ def test_the_repository_config():
     assert entries["interior_dining"].bundle == ROOT / "../mySPiKE/data/interior_dining_v3/train/20261202-161604_spike/export"
     assert entries["interior_room"].photo_spread == 0.736
     assert all(e.photo_spread is None for name, e in entries.items() if name != "interior_room")
+    run = ROOT / "../mySPiKE/data/interior_room_v4b_mu3/train/20261209-170656_spike-ar007"
+    assert entries["interior_room"].extra_items == run / "extra_photo_text"           # 9-9: the photo-text items
+    assert all(e.extra_items is None for name, e in entries.items() if name != "interior_room")
 
 
 def test_the_repository_specs_load():
@@ -124,7 +127,8 @@ BAD = [
     ({"domains": {"Toy": {"bundle": "b"}}}, "'Toy': 도메인 이름은 영어 소문자로 시작하고"),
     ({"domains": {"toy": "b"}}, "toy: 객체여야 합니다"),
     ({"domains": {"toy": {"bundle": "b", "rules": []}}},
-     "toy.rules: 모르는 키입니다 (bundle, spec, attributes, row_order, photo_spread 중 하나)"),
+     "toy.rules: 모르는 키입니다 (bundle, spec, attributes, row_order, photo_spread, extra_items 중 하나)"),
+    ({"domains": {"toy": {"bundle": "b", "extra_items": 1}}}, "toy.extra_items: 추가 상품 폴더의 경로(문자열)여야"),
     ({"domains": {"toy": {}}}, "toy.bundle: 서빙 묶음 폴더의 경로(문자열)가 있어야 합니다"),
     ({"domains": {"toy": {"bundle": "b", "spec": ""}}}, "toy.spec: 명세 파일의 경로(문자열)여야 합니다. 없으면 키를 빼 주세요"),
     ({"domains": {"toy": {"bundle": "b", "attributes": 3}}}, "toy.attributes: 규칙 전용 속성 파일의 경로(문자열)여야"),
@@ -178,20 +182,27 @@ def test_the_tools(domains):
         return (await c.list_tools()).tools, (await c.list_resources()).resources, (await c.list_prompts()).prompts
     tools, resources, prompts = run(mcp_server.build_server(domains), look)
     tools = {t.name: t for t in tools}
-    assert sorted(tools) == ["list_domains", "recommend", "score_items"] and resources == [] and prompts == []
+    assert sorted(tools) == ["list_domains", "recommend", "score_items", "similar_users"]
+    assert resources == [] and prompts == []
     rec, score = tools["recommend"], tools["score_items"]
     basis = ["user_id", "user_items", "user_item_weights", "query_vector", "vector_model", "viewing_item"]
     assert rec.input_schema["required"] == ["domain"]
     assert list(rec.input_schema["properties"]) == ["domain", *basis, "inputs", "n", "layout", "purpose"]
-    assert rec.input_schema["properties"]["purpose"]["enum"] == ["recommend", "similar"]
-    assert rec.input_schema["properties"]["n"]["anyOf"][0] == {"maximum": 100, "minimum": 1, "type": "integer"}
+    assert rec.input_schema["properties"]["purpose"]["enum"] == ["recommend", "similar", "raw"]
+    assert rec.input_schema["properties"]["n"]["anyOf"][0] == {"maximum": 300, "minimum": 1, "type": "integer"}
     assert rec.input_schema["properties"]["layout"]["enum"] == ["list", "rows"]
     assert list(rec.output_schema["properties"]) == ["domain", "dataset", "model_version", "spec_version",
                                                      "attributes_version", "user_id", "basis", "viewing_item", "items",
                                                      "rows", "warnings"]
     assert "확률이나 평점이 아니다" in rec.description
     assert score.input_schema["required"] == ["domain", "candidates"]
-    assert list(score.input_schema["properties"]) == ["domain", "candidates", *basis]
+    assert list(score.input_schema["properties"]) == ["domain", "candidates", *basis, "purpose"]
+    assert score.input_schema["properties"]["purpose"]["enum"] == ["recommend", "similar"]
+    users = tools["similar_users"]
+    assert users.input_schema["required"] == ["domain", "user_id"]
+    assert users.input_schema["properties"]["n"] == {"default": 30, "description": "사용자 수, 1 ~ 100",
+                                                     "maximum": 100, "minimum": 1, "title": "N", "type": "integer"}
+    assert list(users.output_schema["properties"]) == ["domain", "dataset", "model_version", "user_id", "users"]
     assert list(score.output_schema["properties"]) == ["domain", "dataset", "model_version", "basis", "items",
                                                        "warnings"]
     assert list(score.output_schema["$defs"]["Score"]["properties"]) == ["item_id", "name", "score", "score01"]
@@ -268,6 +279,32 @@ def test_score_items(domains):
     assert [it["score"] for it in r.structured_content["items"]] == [9.0, 0.0]
 
 
+def test_the_interior_site_calls(files):
+    """9-9 (test_extra.py has the details): extra items, score_items similar, recommend raw, similar_users."""
+    from fake_bundle import write_extra
+    if not (files / "x").exists():
+        write_extra(files / "x")
+    loaded, failures = load_domains(read_config(write_config(files, {
+        "room": {"bundle": "b", "spec": "s.json", "extra_items": "x"}}), root=files))
+    assert not failures
+    r = call(loaded, "score_items", {"domain": "room", "candidates": ["0X0", "0I4"], "viewing_item": "0I0",
+                                     "purpose": "similar"})
+    assert r.structured_content["basis"] == "similar"
+    assert [it["score"] for it in r.structured_content["items"]] == [0.707107, 0.447214]
+    r = call(loaded, "recommend", {"domain": "room", "user_id": "U0", "purpose": "raw", "n": 150})
+    assert [it["item_id"] for it in r.structured_content["items"]] == ["0I1", "0I2", "0X0", "0I4", "0I5", "0I3",
+                                                                       "0X1"]
+    assert r.structured_content["spec_version"] == "none"
+    r = call(loaded, "similar_users", {"domain": "room", "user_id": "U0", "n": 2})
+    assert r.structured_content == {"domain": "room", "dataset": "toy_v1", "model_version": MODEL_VERSION,
+                                    "user_id": "U0", "users": [{"user_id": "U3", "cosine": 0.894427},
+                                                               {"user_id": "U2", "cosine": 0.707107}]}
+    assert call(loaded, "list_domains", {}).structured_content["domains"][0]["extra_items"] == 2
+    bad = load_domains(read_config(write_config(files, {"room": {"bundle": "b", "extra_items": "none"}}),
+                       root=files))[1]
+    assert bad[0].reason.startswith("묶음 오류: 추가 상품 폴더가 아니거나 manifest.json이 없습니다")
+
+
 def test_recommend_with_a_spec(domains):
     r = call(domains, "recommend", {"domain": "toy_spec", "user_id": "U0"})          # n: the spec's list_length 3
     items = r.structured_content["items"]
@@ -284,7 +321,9 @@ def test_n_given_as_text(domains):
     ("recommend", {"domain": "room", "user_id": "U0"}, "모르는 도메인입니다: 'room'. 올라와 있는 도메인: toy, toy_spec, full"),
     ("recommend", {"domain": "toy", "user_id": "U9"}, "학습 데이터에 없는 사용자입니다: U9"),
     ("recommend", {"domain": "toy", "user_id": "U0", "n": 0}, "greater than or equal to 1"),
-    ("recommend", {"domain": "toy", "user_id": "U0", "n": 101}, "less than or equal to 100"),
+    ("recommend", {"domain": "toy", "user_id": "U0", "n": 101}, "n은 1 ~ 100 사이의 정수여야 합니다: 101"),
+    ("recommend", {"domain": "toy", "user_id": "U0", "n": 301, "purpose": "raw"}, "less than or equal to 300"),
+    ("recommend", {"domain": "toy", "user_id": "U0", "purpose": "top"}, "'recommend', 'similar' or 'raw'"),
     ("recommend", {"domain": "toy"}, "기준이 없습니다: user_id, user_items, query_vector, viewing_item 중 하나는"),
     ("recommend", {"domain": "toy", "user_id": "U0", **PHOTO}, "user_id와 query_vector는 함께 줄 수 없습니다"),
     ("recommend", {"domain": "toy", "user_id": "U0", "layout": "rows"}, "이 도메인의 명세에는 줄 모드(rows)가 없습니다"),
@@ -296,6 +335,11 @@ def test_n_given_as_text(domains):
      "candidates는 1 ~ 1,000개여야 합니다 (1,001개)"),
     ("score_items", {"domain": "toy", "user_id": "U0"}, "candidates"),
     ("score_items", {"domain": "toy", "candidates": ["0I0"]}, "기준이 없습니다"),
+    ("score_items", {"domain": "toy", "candidates": ["0I0"], "user_id": "U0", "purpose": "similar"},
+     "purpose similar에는 user_items나 viewing_item만 줍니다"),
+    ("similar_users", {"domain": "toy", "user_id": "U9"}, "학습 데이터에 없는 사용자입니다: U9"),
+    ("similar_users", {"domain": "toy", "user_id": "U0", "n": 101}, "less than or equal to 100"),
+    ("similar_users", {"domain": "room", "user_id": "U0"}, "모르는 도메인입니다: 'room'"),
 ])
 def test_tool_errors(domains, tool, args, message):
     r = call(domains, tool, args)
@@ -306,7 +350,8 @@ def test_tool_errors(domains, tool, args, message):
 def test_list_domains(domains):
     r = call(domains, "list_domains", {})
     toy = {"domain": "toy", "dataset": "toy_v1", "model_version": MODEL_VERSION, "spec_version": "none",
-           "attributes_version": "none", "users": 4, "items": 6, "list_length": 10, "rows": None, "inputs": [],
+           "attributes_version": "none", "users": 4, "items": 6, "extra_items": 0, "list_length": 10, "rows": None,
+           "inputs": [],
            "dim": 2}
     full = {**toy, "domain": "full", "spec_version": domains["full"].spec.label, "list_length": 3,
             "attributes_version": domains["full"].attributes_version,

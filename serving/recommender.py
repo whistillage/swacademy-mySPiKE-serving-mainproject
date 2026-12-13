@@ -35,21 +35,36 @@ score_items (3.6): the model scores of a service's candidates and their 0 - 1 sc
 purpose similar (9-8, the supplement site's "비슷한 상품"): items like the given ones (user_items or viewing_item):
 scores are cosines to the mean of their unit vectors, nothing counts as bought and nothing is viewed (so the rules
 that compare with ① or ③ do nothing), the given items are left out; the boosts use the spread of one item's cosines.
+
+The interior site (9-9):
+    score-only extra items (extra.py)   score_items, its purpose similar and purpose raw score them too; recommend's
+                                        other purposes and the rules stay on the bundle's items
+    score_items purpose similar         the candidates' cosines to the given items (the site's "어울림")
+    recommend purpose raw               the model's order with no rule at all: the bought items and the viewing item
+                                        left out, n up to MAX_RAW_N, a list only (the site's "리뷰어로 체험하기")
+    similar_users                       the users whose trained vectors are nearest (cosine), the user left out
 """
 
+from dataclasses import replace
+from functools import cached_property
 from pathlib import Path
 
 import numpy as np
 
 from serving.attributes import load_attributes, load_row_order
 from serving.bundle import Bundle, BundleError, load_bundle
+from serving.extra import ExtraItems, load_extra
 from serving.request import (PURPOSES, Basis, RequestError, basis_of, listed, mean_vector,  # noqa: F401 (RequestError)
                              similar_basis, text, trained_basis)
 from serving.rules import Attributes
 from serving.spec import EMPTY, Spec, load_spec
 
 MAX_N = 100
+MAX_RAW_N = 300                 # purpose raw: the interior site's reviewer page takes up to 240 to pick 24 from
 MAX_CANDIDATES = 1000           # score_items
+SCORE_PURPOSES = ("recommend", "similar")
+MAX_SIMILAR_USERS = 100
+DEFAULT_SIMILAR_USERS = 30
 MAX_INPUT_VALUES_SHOWN = 100    # input_info: more values than this -> their count only
 LAYOUTS = ("list", "rows")
 SAMPLE_TOLERANCE = 1e-6     # sample_scores.csv rounds to 6 decimals (off by 5e-7 at most): within this is the same
@@ -63,6 +78,11 @@ SPREADS = {"trained": "학습된 사용자", "foldin": "상품 목록 평균", "
 def evenly(n: int) -> np.ndarray:
     """Up to SPREAD_ROWS of the rows 0 .. n-1, evenly spaced."""
     return np.unique(np.linspace(0, n - 1, min(n, SPREAD_ROWS)).round().astype(np.int64))
+
+
+def unit(vectors: np.ndarray) -> np.ndarray:
+    """The rows scaled to length 1 (a zero row stays zero)."""
+    return vectors / np.maximum(np.linalg.norm(vectors, axis=1, keepdims=True), 1e-12)
 
 
 def gaps(vectors: np.ndarray, items: np.ndarray, left_out: list) -> list:
@@ -81,13 +101,18 @@ def gaps(vectors: np.ndarray, items: np.ndarray, left_out: list) -> list:
 
 class Recommender:
     def __init__(self, bundle: Bundle, spec: Spec = EMPTY, attributes=None, photo_spread: float | None = None,
-                 row_order=None):
+                 row_order=None, extra: ExtraItems | None = None):
         """`attributes`: the domain's rule-only attribute file (attributes.AttributeFile), if any. `photo_spread`:
         the score spread of photo vectors (3.4, the server's setting); without it they use a mean vector's.
-        `row_order`: the row order file (attributes.RowOrder), if any."""
+        `row_order`: the row order file (attributes.RowOrder), if any. `extra`: score-only extra items (extra.py)."""
         self.bundle = bundle
-        norms = np.linalg.norm(bundle.items, axis=1, keepdims=True)
-        self.unit_items = bundle.items / np.maximum(norms, 1e-12)           # purpose similar (cosines)
+        self.unit_items = unit(bundle.items)                                # purpose similar (cosines)
+        self.extra = extra
+        # what score_items and purpose raw score: the bundle's items, then the extra items (the same rows first)
+        self.scoring = bundle if extra is None else replace(
+            bundle, items=np.vstack([bundle.items, extra.vectors]), item_ids=bundle.item_ids + extra.item_ids,
+            item_names=bundle.item_names + extra.item_names)
+        self.scoring_unit = self.unit_items if extra is None else np.vstack([self.unit_items, unit(extra.vectors)])
         self.attribute_file = attributes
         self.attributes = Attributes(bundle, attributes)
         self.row_order = row_order
@@ -97,12 +122,14 @@ class Recommender:
         self.photo_spread_given = photo_spread is not None
 
     @classmethod
-    def open(cls, folder, spec_file=None, attributes_file=None, photo_spread=None, row_order_file=None) -> "Recommender":
-        """Load and check a bundle, the self-check included (BundleError), then read its attribute file and row
-        order file (AttributesError) and spec (SpecError)."""
+    def open(cls, folder, spec_file=None, attributes_file=None, photo_spread=None, row_order_file=None,
+             extra_folder=None) -> "Recommender":
+        """Load and check a bundle, the self-check included, and its extra items (BundleError), then read its
+        attribute file and row order file (AttributesError) and spec (SpecError)."""
         bundle = load_bundle(Path(folder))
-        extra = None if attributes_file is None else load_attributes(attributes_file, bundle)
-        rec = cls(bundle, attributes=extra, photo_spread=photo_spread)
+        attributes = None if attributes_file is None else load_attributes(attributes_file, bundle)
+        extra = None if extra_folder is None else load_extra(extra_folder, bundle)
+        rec = cls(bundle, attributes=attributes, photo_spread=photo_spread, extra=extra)
         if row_order_file is not None:
             rec.row_order = load_row_order(row_order_file, rec.attributes.aux_index)
         rec.check_samples()
@@ -171,13 +198,17 @@ class Recommender:
                  "similar": gaps(self.unit_items[picked], self.unit_items, bought)}
         return {kind: float(np.median(g)) if g else 0.0 for kind, g in found.items()}
 
-    def basis(self, purpose: str = "recommend", **request) -> Basis:
-        """The basis of a request (request.basis_of; with purpose similar, request.similar_basis; RequestError)."""
+    def basis(self, purpose: str = "recommend", *, scoring: bool = False, **request) -> Basis:
+        """The basis of a request (request.basis_of; with purpose similar, request.similar_basis; RequestError).
+        With `scoring` (score_items) and for purpose raw, the extra items count as items too (their rows follow the
+        bundle's)."""
         if purpose not in PURPOSES:
             raise RequestError(f"purpose는 {', '.join(PURPOSES)} 중 하나여야 합니다: {purpose!r}")
+        wide = scoring or purpose == "raw"
         if purpose == "similar":
-            return similar_basis(self.bundle, self.unit_items, **request)
-        return basis_of(self.bundle, self.attributes, **request)
+            return similar_basis(self.scoring if wide else self.bundle,
+                                 self.scoring_unit if wide else self.unit_items, **request)
+        return basis_of(self.scoring if wide else self.bundle, self.attributes, **request)
 
     def input_values(self, rule, basis: Basis, warnings: list) -> np.ndarray | None:
         """The values of the rule's input (4.4): through its map, else the values of its relation (and of the link
@@ -403,32 +434,43 @@ class Recommender:
         """The top n items (default: the spec's list_length) for a request (3.1; the response of MCP server design
         3.3 without the domain, which comes with the server). Fewer than n when the rules leave fewer items.
         layout rows (4.8): "rows" in place of "items", n items per row (default: the spec's rows.size).
-        purpose similar (9-8): items like the given user_items or viewing_item (basis "similar", see the top)."""
+        purpose similar (9-8): items like the given user_items or viewing_item (basis "similar", see the top).
+        purpose raw (9-9): the model's order, no rule, extra items included, n up to MAX_RAW_N, a list only."""
+        if purpose not in PURPOSES:
+            raise RequestError(f"purpose는 {', '.join(PURPOSES)} 중 하나여야 합니다: {purpose!r}")
+        raw = purpose == "raw"
         if layout not in LAYOUTS:
             raise RequestError(f"layout은 {', '.join(LAYOUTS)} 중 하나여야 합니다: {layout!r}")
+        if layout == "rows" and raw:
+            raise RequestError("purpose raw는 규칙이 없어 줄을 나누지 않습니다. layout을 빼거나 list로 주세요")
         if layout == "rows" and self.spec.rows is None:
             raise RequestError("이 도메인의 명세에는 줄 모드(rows)가 없습니다. layout을 빼거나 list로 주세요")
         if n is None:
             n = self.spec.rows.size if layout == "rows" else self.spec.list_length
-        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_N:
-            raise RequestError(f"n은 1 ~ {MAX_N} 사이의 정수여야 합니다: {n!r}")
+        most = MAX_RAW_N if raw else MAX_N
+        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= most:
+            raise RequestError(f"n은 1 ~ {most} 사이의 정수여야 합니다" + (" (purpose raw)" if raw else "") + f": {n!r}")
         basis = self.basis(purpose, user_id=user_id, user_items=user_items, user_item_weights=user_item_weights,
                            query_vector=query_vector, vector_model=vector_model, viewing_item=viewing_item,
                            inputs=inputs)
-        b = self.bundle
+        b = self.scoring if raw else self.bundle
         warnings = list(basis.warnings)
-        unused = [name for name in basis.inputs if name not in self.spec.inputs]
+        unused = list(basis.inputs) if raw else [name for name in basis.inputs if name not in self.spec.inputs]
         if unused:
-            warnings.append(f"이 도메인의 명세가 쓰지 않는 입력이라 무시했습니다: {', '.join(unused)}")
+            why = "purpose raw는 규칙을 쓰지 않아" if raw else "이 도메인의 명세가 쓰지 않는 입력이라"
+            warnings.append(f"{why} 무시했습니다: {', '.join(unused)}")
         def items(ranked: list) -> list:
             return [{"rank": rank, "item_id": b.item_ids[i], "name": b.item_names[i], "score": round(score, 6),
                      "model_score": round(model, 6), "applied": applied}
                     for rank, (i, model, score, applied) in enumerate(ranked, 1)]
 
-        out = {"dataset": b.dataset, "model_version": b.model_version, "spec_version": self.spec.label,
+        out = {"dataset": b.dataset, "model_version": b.model_version,
+               "spec_version": "none" if raw else self.spec.label,
                "attributes_version": self.attributes_version, "user_id": user_id, "basis": basis.kind,
                "viewing_item": viewing_item}
-        if layout == "rows":
+        if raw:
+            out["items"] = items(self.rank_raw(basis, n))
+        elif layout == "rows":
             attrs = self.attributes
             out["rows"] = [{"value_id": attrs.aux_ids[v], "value": attrs.names[v], "items": items(ranked)}
                            for v, ranked in self.rank_rows(basis, self.spec, n, warnings)]
@@ -437,19 +479,36 @@ class Recommender:
         out["warnings"] = list(dict.fromkeys(warnings))
         return out
 
+    def rank_raw(self, basis: Basis, n: int) -> list:
+        """purpose raw: the top n of the bundle's and the extra items by model score, the bought items and the
+        viewing item left out, equal scores by the smaller row; in rank()'s form, no rule applied."""
+        scores = self.scoring.items @ basis.vector
+        keep = np.ones(len(scores), dtype=bool)
+        keep[basis.purchased] = False
+        if basis.viewing is not None:
+            keep[basis.viewing] = False
+        rows = np.flatnonzero(keep)
+        order = rows[np.lexsort([rows, -scores[rows]])][:n]
+        return [(i, float(scores[i]), float(scores[i]), []) for i in order.tolist()]
+
     def score_items(self, candidates, *, user_id=None, user_items=None, user_item_weights=None, query_vector=None,
-                    vector_model=None, viewing_item=None) -> dict:
+                    vector_model=None, viewing_item=None, purpose: str = "recommend") -> dict:
         """The candidates' model scores and 0 - 1 scores among them, in the order given (3.6; MCP server design 3.4
-        without the domain). No rules, nothing left out. A candidate outside the bundle gets null."""
+        without the domain). No rules, nothing left out. The extra items count as items; a candidate outside both
+        gets null. purpose similar (9-9): the cosines to the given user_items or viewing_item (similar_basis)."""
+        if purpose not in SCORE_PURPOSES:
+            raise RequestError(f"score_items의 purpose는 {', '.join(SCORE_PURPOSES)} 중 하나여야 합니다: {purpose!r}")
         if not isinstance(candidates, (list, tuple)) or not all(text(c) for c in candidates):
             raise RequestError("candidates는 상품 ID(문자열)의 목록이어야 합니다")
         if not 1 <= len(candidates) <= MAX_CANDIDATES:
             raise RequestError(f"candidates는 1 ~ {MAX_CANDIDATES:,}개여야 합니다 ({len(candidates):,}개)")
-        basis = self.basis(user_id=user_id, user_items=user_items, user_item_weights=user_item_weights,
-                           query_vector=query_vector, vector_model=vector_model, viewing_item=viewing_item)
-        b = self.bundle
+        basis = self.basis(purpose, scoring=True, user_id=user_id, user_items=user_items,
+                           user_item_weights=user_item_weights, query_vector=query_vector, vector_model=vector_model,
+                           viewing_item=viewing_item)
+        b = self.scoring
+        vectors = self.scoring_unit if basis.cosine else b.items
         rows = [b.item_rows.get(c) for c in candidates]
-        scores = {r: float(b.items[r] @ basis.vector) for r in rows if r is not None}
+        scores = {r: float(vectors[r] @ basis.vector) for r in rows if r is not None}
         low, high = (min(scores.values()), max(scores.values())) if scores else (0.0, 0.0)
 
         def score01(s: float) -> float:
@@ -464,6 +523,29 @@ class Recommender:
             warnings.append(f"묶음에 없는 후보라 점수가 없습니다 ({len(missing)}개): {listed(missing)}")
         return {"dataset": b.dataset, "model_version": b.model_version, "basis": basis.kind, "items": items,
                 "warnings": warnings}
+
+    @cached_property
+    def unit_users(self) -> np.ndarray:
+        return unit(self.bundle.users)
+
+    def similar_users(self, user_id, n: int | None = None) -> dict:
+        """The n (default DEFAULT_SIMILAR_USERS) training users whose vectors are nearest to user_id's by cosine,
+        nearest first (equal ones by the smaller row), the user left out (9-9, the interior site's "비슷한 리뷰어")."""
+        b = self.bundle
+        if not text(user_id):
+            raise RequestError("user_id는 비어 있지 않은 문자열이어야 합니다")
+        row = b.user_rows.get(user_id)
+        if row is None:
+            raise RequestError(f"학습 데이터에 없는 사용자입니다: {user_id}")
+        if n is None:
+            n = DEFAULT_SIMILAR_USERS
+        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_SIMILAR_USERS:
+            raise RequestError(f"n은 1 ~ {MAX_SIMILAR_USERS} 사이의 정수여야 합니다: {n!r}")
+        cosines = self.unit_users @ self.unit_users[row]
+        others = np.delete(np.arange(len(cosines)), row)
+        order = others[np.lexsort([others, -cosines[others]])][:n]
+        return {"dataset": b.dataset, "model_version": b.model_version, "user_id": user_id,
+                "users": [{"user_id": b.user_ids[r], "cosine": round(float(cosines[r]), 6)} for r in order.tolist()]}
 
     def check_samples(self) -> None:
         """Each sample_scores.csv user's top items, computed with no rules, must be the file's (rows and scores)."""

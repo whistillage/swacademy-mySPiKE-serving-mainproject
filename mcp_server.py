@@ -9,8 +9,8 @@ the self-check included), then its rule-only attribute file and row order file (
 domain that fails is left out and the reason is logged; with no domain left the server does not start. Everything is
 read once: restart the server to apply a change.
 
-Three tools (MCP server design chapter 3): recommend (a list, or rows), score_items (a service's candidates scored,
-no rules) and list_domains. No tool shows or changes a spec. stdout carries the MCP messages, so every log line goes to stderr.
+Four tools (MCP server design chapter 3): recommend (a list, or rows), score_items (a service's candidates scored,
+no rules), similar_users (9-9: the nearest training users) and list_domains. No tool shows or changes a spec. stdout carries the MCP messages, so every log line goes to stderr.
 
 stdio (5.2) needs no key and may use every loaded domain. HTTP (5.3) is MCP's Streamable HTTP at /mcp: every request
 must carry a site's key (Authorization: Bearer, serving/keys.py, 5.4), or it gets HTTP 401 before any tool runs, and
@@ -44,7 +44,8 @@ from pydantic import BaseModel, Field
 
 from serving.config import DEFAULT_CONFIG, ConfigError, load_domains, read_config
 from serving.keys import DEFAULT_KEYS, Keys, KeysError, key_prefix, read_keys
-from serving.recommender import MAX_CANDIDATES, MAX_N, Recommender, RequestError
+from serving.recommender import (DEFAULT_SIMILAR_USERS, MAX_CANDIDATES, MAX_N, MAX_RAW_N, MAX_SIMILAR_USERS,
+                                 Recommender, RequestError)
 from serving.request import MAX_USER_ITEMS
 
 log = logging.getLogger("mcp_server")
@@ -55,7 +56,8 @@ LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 INSTRUCTIONS = """\
 SPiKE 추천 서버. 도메인(쇼핑몰 분야)마다 학습된 추천 모델과 그 도메인의 후처리 규칙으로 추천 상품 목록을 만들고
 (recommend), 서비스가 가진 후보 상품에 점수를 매긴다 (score_items). 기준은 학습 데이터의 사용자, 상품 목록(새 사용자,
-장바구니), 보고 있는 상품, 사진 벡터 중 하나다. 도메인 이름과 받을 수 있는 입력은 list_domains로 알 수 있다."""
+장바구니), 보고 있는 상품, 사진 벡터 중 하나다. 학습 데이터의 사용자와 취향이 가까운 사용자도 찾는다 (similar_users).
+도메인 이름과 받을 수 있는 입력은 list_domains로 알 수 있다."""
 
 READ_ONLY = ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False)
 
@@ -114,9 +116,23 @@ class Scores(BaseModel):
     domain: str
     dataset: str = Field(description="학습 데이터의 이름과 버전")
     model_version: str = Field(description="모델 (학습 실행) 버전")
-    basis: str = Field(description="점수의 기준: user_id / user_items / query_vector / viewing_item")
+    basis: str = Field(description="점수의 기준: user_id / user_items / query_vector / viewing_item, "
+                                   "purpose similar면 similar")
     items: list[Score] = Field(description="받은 순서 그대로")
     warnings: list[str]
+
+
+class SimilarUser(BaseModel):
+    user_id: str = Field(description="학습 데이터의 사용자 ID")
+    cosine: float = Field(description="사용자 벡터끼리의 코사인 (-1 ~ 1, 클수록 가깝다)")
+
+
+class SimilarUsers(BaseModel):
+    domain: str
+    dataset: str = Field(description="학습 데이터의 이름과 버전")
+    model_version: str = Field(description="모델 (학습 실행) 버전")
+    user_id: str = Field(description="요청의 사용자 ID")
+    users: list[SimilarUser] = Field(description="가까운 순서. 요청의 사용자는 빠진다")
 
 
 class InputInfo(BaseModel):
@@ -140,6 +156,8 @@ class Domain(BaseModel):
     attributes_version: str = Field(description="규칙 전용 속성 파일의 sha256 앞 12자리. 없으면 none")
     users: int = Field(description="user_id로 추천할 수 있는 사용자 수 (학습 데이터)")
     items: int = Field(description="추천할 수 있는 상품 수")
+    extra_items: int = Field(description="score_items와 purpose raw만 점수를 매기는 추가 상품 수 (학습하지 않은 상품을 "
+                                         "사진 글 투영 등으로 모델 공간에 놓은 것). 없으면 0")
     list_length: int = Field(description="recommend에서 n을 빼면 돌려주는 상품 수")
     rows: RowsInfo | None = Field(description="줄 모드(layout rows)를 쓸 수 있으면 그 설정, 없으면 null")
     inputs: list[InputInfo] = Field(description="recommend의 inputs로 받는 사용자 입력값")
@@ -173,7 +191,7 @@ class KeyVerifier:
 
 
 def build_server(domains: dict, keys: Keys | None = None) -> MCPServer:
-    """An MCP server with the three tools over the loaded domains ({name: Recommender}). With keys (HTTP), every
+    """An MCP server with the four tools over the loaded domains ({name: Recommender}). With keys (HTTP), every
     request needs a site's key and may use only that key's domains; without (stdio, in-process), every domain."""
     auth = {} if keys is None else {
         "token_verifier": KeyVerifier(keys),
@@ -218,15 +236,17 @@ def build_server(domains: dict, keys: Keys | None = None) -> MCPServer:
         inputs: Annotated[dict[str, list[str] | str] | None, Field(
             description='사용자 입력값. 이름 → 값 목록 (예: {"pregnancy": ["pregnant"]}). 이름과 받는 값은 '
                         'list_domains의 inputs')] = None,
-        n: Annotated[int | None, Field(ge=1, le=MAX_N, description=f"상품 개수 (줄 모드면 줄마다), 1 ~ {MAX_N}. "
-                                                                   f"빼면 그 도메인의 기본 개수")] = None,
+        n: Annotated[int | None, Field(ge=1, le=MAX_RAW_N, description=f"상품 개수 (줄 모드면 줄마다), 1 ~ {MAX_N} "
+                                                                       f"(purpose raw는 {MAX_RAW_N}까지). 빼면 그 "
+                                                                       f"도메인의 기본 개수")] = None,
         layout: Annotated[Literal["list", "rows"], Field(
             description="list: 목록 하나 (기본). rows: 값(예: 카테고리)마다 한 줄 (list_domains의 rows가 있는 "
                         "도메인만)")] = "list",
-        purpose: Annotated[Literal["recommend", "similar"], Field(
+        purpose: Annotated[Literal["recommend", "similar", "raw"], Field(
             description="recommend: 추천 (기본). similar: 주어진 상품(user_items 또는 viewing_item)과 비슷한 상품 "
                         "(벡터 방향이 가까운 순서, 그 상품들은 뺌, 산 상품·보고 있는 상품과 비교하는 규칙은 걸리지 "
-                        "않고 안전 규칙·목록 규칙·입력값 규칙만 걸림)")] = "recommend",
+                        "않고 안전 규칙·목록 규칙·입력값 규칙만 걸림). raw: 규칙 없이 모델 점수 순서 그대로 (산 "
+                        "상품과 보고 있는 상품만 뺌, 추가 상품도 들어감, 목록만, spec_version은 none)")] = "recommend",
     ) -> Recommendation:
         """추천 상품 목록을 순위 순서로 돌려준다. 그 도메인의 후처리 규칙(예: 이미 산 상품 빼기)이 적용된 목록이다.
 
@@ -258,6 +278,10 @@ def build_server(domains: dict, keys: Keys | None = None) -> MCPServer:
         query_vector: QueryVector = None,
         vector_model: VectorModel = None,
         viewing_item: ViewingItem = None,
+        purpose: Annotated[Literal["recommend", "similar"], Field(
+            description="recommend: 모델 점수 (기본). similar: 주어진 상품과 벡터 방향이 가까운 정도. viewing_item "
+                        "하나면 그 상품과의 코사인, user_items면 그 상품들의 단위 벡터 평균과의 내적 (다른 기준은 "
+                        "함께 주지 않는다)")] = "recommend",
     ) -> Scores:
         """서비스가 가진 후보 상품들에 SPiKE 점수를 매겨 받은 순서 그대로 돌려준다.
 
@@ -265,14 +289,33 @@ def build_server(domains: dict, keys: Keys | None = None) -> MCPServer:
         빼기는 적용하지 않는다. 기준(user_id, user_items, query_vector, viewing_item)은 recommend와 같다.
         score는 모델 점수, score01은 이 후보들 안에서 0 ~ 1로 바꾼 값이다 (모두 같으면 0.5). 둘 다 순서를 정하는
         값일 뿐 확률이 아니고, 다른 요청의 값과 비교하면 안 된다. 묶음에 없는 후보는 이름과 점수가 null이다.
+        list_domains의 extra_items(추가 상품)도 점수를 받는다.
         """
         try:
             result = recommender(domain, ctx).score_items(
                 candidates, user_id=user_id, user_items=user_items, user_item_weights=user_item_weights,
-                query_vector=query_vector, vector_model=vector_model, viewing_item=viewing_item)
+                query_vector=query_vector, vector_model=vector_model, viewing_item=viewing_item, purpose=purpose)
         except RequestError as e:
             raise ToolError(str(e)) from None
         return Scores(domain=domain, **result)
+
+    @tool
+    def similar_users(
+        ctx: Context,
+        domain: Annotated[str, Field(description="도메인 이름 (list_domains의 domain)")],
+        user_id: Annotated[str, Field(description="그 도메인의 학습 데이터에 있는 사용자 ID")],
+        n: Annotated[int, Field(ge=1, le=MAX_SIMILAR_USERS, description=f"사용자 수, 1 ~ {MAX_SIMILAR_USERS}")]
+            = DEFAULT_SIMILAR_USERS,
+    ) -> SimilarUsers:
+        """학습 데이터의 사용자와 취향이 가까운 다른 사용자를 가까운 순서로 돌려준다 (사용자 벡터끼리의 코사인).
+
+        서비스가 "비슷한 사람들이 고른 상품"을 자기 구매·리뷰 기록으로 만들 때 쓴다. 요청의 사용자는 빠진다.
+        """
+        try:
+            result = recommender(domain, ctx).similar_users(user_id, n)
+        except RequestError as e:
+            raise ToolError(str(e)) from None
+        return SimilarUsers(domain=domain, **result)
 
     @tool
     def list_domains(ctx: Context) -> DomainList:
@@ -291,7 +334,8 @@ def build_server(domains: dict, keys: Keys | None = None) -> MCPServer:
             out.append(Domain(
                 domain=name, dataset=r.bundle.dataset, model_version=r.bundle.model_version, spec_version=r.spec.label,
                 attributes_version=r.attributes_version or "none", users=len(r.bundle.user_ids),
-                items=len(r.bundle.item_ids), list_length=r.spec.list_length,
+                items=len(r.bundle.item_ids), extra_items=0 if r.extra is None else len(r.extra.item_ids),
+                list_length=r.spec.list_length,
                 rows=None if rows is None else RowsInfo(relation=rows.relation, size=rows.size, max_rows=rows.max_rows),
                 inputs=[InputInfo(**info) for info in r.input_info()], dim=r.bundle.items.shape[1]))
         return DomainList(domains=out)

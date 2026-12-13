@@ -30,7 +30,8 @@ import numpy as np
 BASES = ("user_id", "user_items", "query_vector", "viewing_item")     # in the order they are chosen
 SPREAD_OF = {"user_id": "trained", "user_items": "foldin", "query_vector": "photo", "viewing_item": "one_item",
              "similar": "similar"}
-PURPOSES = ("recommend", "similar")    # similar (9-8): items like the given ones, nothing counted as bought
+PURPOSES = ("recommend", "similar", "raw")  # similar (9-8): items like the given ones, nothing counted as bought;
+                                            # raw (9-9): the model's order, no rule (recommender.rank_raw)
 MAX_USER_ITEMS = 500
 MAX_INPUT_VALUES = 100
 INPUT_NAME = re.compile(r"[a-z][a-z0-9_]*")

@@ -68,7 +68,7 @@ def test_similar_mistakes(rec, request_, message):
 
 
 def test_an_unknown_purpose(rec):
-    with pytest.raises(RequestError, match="purpose는 recommend, similar 중 하나여야 합니다"):
+    with pytest.raises(RequestError, match="purpose는 recommend, similar, raw 중 하나여야 합니다"):
         rec.recommend("U0", purpose="alike")
 
 

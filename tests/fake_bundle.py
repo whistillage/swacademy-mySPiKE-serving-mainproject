@@ -124,6 +124,27 @@ def rehash(folder: Path, **changes) -> None:
     (folder / "manifest.json").write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+EXTRA_IDS = ["0X0", "0X1"]                     # score-only extra items (serving/extra.py, 9-9)
+EXTRA = np.array([[2, 2], [0, 4]], dtype=np.float32)
+EXTRA_NAMES = ["Extra 0", "Extra 1"]
+
+
+def write_extra(folder: Path, ids=EXTRA_IDS, vectors=EXTRA, names=EXTRA_NAMES, **changes) -> Path:
+    """An extra items folder for the toy bundle; changes replace manifest keys (None removes one)."""
+    folder.mkdir(parents=True)
+    np.asarray(vectors, dtype="<f4").tofile(folder / "item_emb.f32")
+    write_csv(folder / "items.csv", ["item_id", "name"], zip(ids, names))
+    m = {"kind": "extra_items", "formatVersion": 1, "baseModelVersion": MODEL_VERSION, "dataset": "toy_v1", "dim": 2,
+         "rows": len(ids), "method": "test", "sha256": {n: sha256(folder / n) for n in ("item_emb.f32", "items.csv")}}
+    for k, v in changes.items():
+        if v is None:
+            m.pop(k)
+        else:
+            m[k] = v
+    (folder / "manifest.json").write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return folder
+
+
 def replace(folder: Path, name: str, old: str, new: str, *, keep_hash: bool = False) -> None:
     """Edit one bundle file; the manifest gets the new hash unless keep_hash."""
     text = (folder / name).read_text(encoding="utf-8")
