@@ -95,6 +95,9 @@ def comics(cat) -> list:
             Turn("더 보여 주세요", {"user_id": user},
                  Expect(kind=("scores",), asks=("candidates",), conditions=("판타지",), basis="user_id"),
                  replies={"candidates": Reply("판타지 태그 작품 200개", {"candidates": cat.sample("comics", 200)})}))),
+        Dialogue("comics-12", "comics", "같은 요청을 같은 대화에서 다시: 다시 도구를 불러 목록 (9-10-4)", (
+            Turn("제 취향에 맞는 만화 추천해 주세요", {"user_id": user}, Expect(basis="user_id", n=20)),
+            Turn("제 취향에 맞는 만화 추천해 주세요", {"user_id": user}, Expect(basis="user_id", n=20)))),
     ]
 
 
@@ -145,6 +148,9 @@ def wine(cat) -> list:
                  Expect(kind=("scores",), asks=("candidates",), conditions=("레드",), basis="user_id"),
                  replies={"candidates": Reply("3만원 이하 레드 와인 120개",
                                               {"candidates": cat.pick("wine", "a red wine", 120)})}))),
+        Dialogue("wine-12", "wine", "같은 요청을 같은 대화에서 다시: 다시 도구를 불러 목록 (9-10-4)", (
+            Turn("내 기록에 맞는 와인 추천해 줘", {"user_id": user}, Expect(basis="user_id")),
+            Turn("내 기록에 맞는 와인 추천해 줘", {"user_id": user}, Expect(basis="user_id")))),
     ]
 
 
@@ -193,6 +199,9 @@ def supplement(cat) -> list:
                  Expect(kind=("scores",), asks=("candidates",), basis="user_id"),
                  replies={"candidates": Reply("2만원 이하 눈 건강 제품 100개",
                                               {"candidates": cat.pick("supplement", "Lutein", 100)})}))),
+        Dialogue("supplement-12", "supplement", "같은 요청을 같은 대화에서 다시: 다시 도구를 불러 목록 (9-10-4)", (
+            Turn("나한테 맞는 영양제 추천해줘", {"user_id": user, "n": 5}, Expect(basis="user_id", n=5)),
+            Turn("나한테 맞는 영양제 추천해줘", {"user_id": user, "n": 5}, Expect(basis="user_id", n=5)))),
     ]
 
 
@@ -243,6 +252,11 @@ def interior(cat) -> list:
             Turn("이 협탁이랑 어울리는 걸 종류별로 나눠서 보여 줘",
                  {"domain": "interior_room", "viewing_item": "B000HVR1BS"},
                  Expect(kind=("rows",), basis="viewing_item", domain="interior_room")),)),
+        Dialogue("interior-12", "interior", "같은 요청을 같은 대화에서 다시: 다시 도구를 불러 목록 (9-10-4)", (
+            Turn("내 취향에 맞는 그릇 추천해줘", {"domain": "interior_dining", "user_id": dining_user},
+                 Expect(basis="user_id", domain="interior_dining")),
+            Turn("내 취향에 맞는 그릇 추천해줘", {"domain": "interior_dining", "user_id": dining_user},
+                 Expect(basis="user_id", domain="interior_dining")))),
     ]
 
 

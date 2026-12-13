@@ -29,7 +29,7 @@ from agent.conversation import MAX_TURNS, Conversation
 from agent.mcp_link import McpLink, Session
 from agent.prompt import system_prompt, turn_text
 from agent.request import Request
-from agent.results import Result, check_text, for_claude, from_recommend, from_scores
+from agent.results import NAMED, Result, check_text, for_claude, from_recommend, from_scores
 from agent.tools import ToolInputError, ask_problem, asked_for, claude_tools, fill
 from serving.keys import SiteKey, key_prefix
 
@@ -45,6 +45,10 @@ ASK_RESULT = "사이트의 다음 메시지가 아래에 있다."
 ASK_AFTER_RESULT = ("이 메시지에서 이미 추천 결과를 받았습니다. 되묻지 말고 답 글로 끝내세요. 더 좁히고 싶은 조건이 있으면 "
                     "답 글에서 물어보세요")
 REFUSAL_TEXT = "그 요청에는 답할 수 없어요. 상품 추천이라면 도와드릴게요."
+# 이 메시지에서 도구로 받은 결과 없이 「상품 이름」을 쓴 답 (예: 같은 요청을 다시 받고 앞 답의 목록을 옮겨 씀): 한 번만 돌려보낸다
+NO_RESULT_NUDGE = ("이 메시지에서는 아직 추천 도구의 결과를 받지 않았습니다. 「」 상품 이름은 이 메시지에서 받은 결과에만 쓸 수 "
+                   "있습니다. 앞에서 같은 요청에 답했더라도 추천 도구를 다시 불러 그 결과로 답하세요. 추천이 필요 없는 답이면 "
+                   "상품 이름 없이 답하세요.")
 SEARCH = ("recommend", "score_items")
 
 
@@ -136,8 +140,10 @@ class ClaudeBrain:
         turn = [{"role": "user", "content": [*conversation.owed, {"type": "text", "text": turn_text(
             request.text, conversation.data, asked)}]}]
         result = conversation.results.get(task_id)          # the task's, from before an ask
-        calls, found = 0, False                              # found: a good result in this message
-        for _ in range(self.max_tool_calls + 2):
+        calls, found, nudged = 0, False, False               # found: a good result in this message
+        rounds = 0
+        while rounds < self.max_tool_calls + 2 + nudged:     # the nudge brings one more round
+            rounds += 1
             response = await self.create(setup, conversation.messages + turn, stats)
             if response.stop_reason == "refusal":
                 details = getattr(response, "stop_details", None)
@@ -146,8 +152,14 @@ class ClaudeBrain:
             turn.append({"role": "assistant", "content": response.content})
             uses = [b for b in response.content if b.type == "tool_use"]
             if not uses:
+                text = "".join(b.text for b in response.content if b.type == "text")
+                if result is None and not nudged and NAMED.search(text):
+                    nudged = True                            # names without a result: would be replaced. Once more
+                    stats.notes["nudged"] = stats.trace["nudged"] = 1
+                    turn.append({"role": "user", "content": [{"type": "text", "text": NO_RESULT_NUDGE}]})
+                    continue
                 self.commit(conversation, turn, [], task_id, result)
-                return self.finish("".join(b.text for b in response.content if b.type == "text"), result, stats)
+                return self.finish(text, result, stats)
             results, ask = [], None
             for use in uses:
                 given = use.input if isinstance(use.input, dict) else {}

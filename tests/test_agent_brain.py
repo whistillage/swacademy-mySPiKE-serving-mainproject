@@ -22,7 +22,7 @@ import a2a_server
 import agent.claude_brain as claude_brain
 import mcp_server
 from agent.brain import FAIL_TEXT
-from agent.claude_brain import ASK_AFTER_RESULT, ASK_RESULT, REFUSAL_TEXT, ClaudeBrain
+from agent.claude_brain import ASK_AFTER_RESULT, ASK_RESULT, NO_RESULT_NUDGE, REFUSAL_TEXT, ClaudeBrain
 from agent.conversation import Conversations
 from agent.executor import DialogueFile
 from agent.mcp_link import McpLink
@@ -236,10 +236,33 @@ def test_rows(domains):
 
 
 def test_off_topic_is_answered_without_a_list(domains):
-    fake = FakeClaude(say("배송은 사이트 고객센터에 물어봐 주세요. 상품 추천은 도와드릴게요."), say("「Item 1」 어때요?"))
+    fake = FakeClaude(say("배송은 사이트 고객센터에 물어봐 주세요. 상품 추천은 도와드릴게요."), say("「Item 1」 어때요?"),
+                      say("「Item 1」 어때요?"))
     tasks, _ = talk(domains, fake, msg("배송 언제 와요?"), then("아무거나"))
     assert answer(tasks[0]) == ("배송은 사이트 고객센터에 물어봐 주세요. 상품 추천은 도와드릴게요.", {"kind": "none", "warnings": []})
-    assert answer(tasks[1]) == (NONE_TEXT, {"kind": "none", "warnings": []})          # a name without a result
+    assert len(fake.calls) == 3                         # no name, no result: answered at once (1 call)
+    assert answer(tasks[1]) == (NONE_TEXT, {"kind": "none", "warnings": []})          # a name without a result, twice
+
+
+def test_a_repeated_request_gets_a_new_result(domains, caplog):
+    """9-10-4: the same request again in the same conversation: Claude copied its last list without a tool call. It is
+    sent back once (NO_RESULT_NUDGE), calls recommend, and the answer is that new result."""
+    caplog.set_level("INFO")
+    fake = FakeClaude(reply(use("recommend", domain="toy", user_id="U0")), say("좋아하신 상품들과 비슷한 「Item 1」이에요."),
+                      say("같은 조건으로 다시 찾았어요. 「Item 1」이에요."),
+                      reply(use("recommend", domain="toy", user_id="U0")), say("다시 골랐어요. 「Item 1」이에요."))
+    tasks, conversations = talk(domains, fake, msg("추천해 줘", {"user_id": "U0"}), then("추천해 줘", {"user_id": "U0"}))
+    assert answer(tasks[1])[0] == "다시 골랐어요. 「Item 1」이에요." and answer(tasks[1])[1]["kind"] == "list"
+    assert fake.calls[3]["messages"][-1]["content"] == [{"type": "text", "text": NO_RESULT_NUDGE}]
+    assert "nudged=1" in caplog.text and "text_replaced" not in caplog.text
+    assert list(only(conversations).results) == [tasks[0].id, tasks[1].id]
+
+
+def test_names_with_a_result_are_not_sent_back(domains):
+    """The nudge is only for names without any result in the message: a wrong name after a result is the template."""
+    fake = FakeClaude(reply(use("recommend", domain="toy", user_id="U0")), say("「Item 9」예요."))
+    [task], _ = talk(domains, fake, msg("추천해 줘", {"user_id": "U0"}))
+    assert len(fake.calls) == 2 and answer(task)[0].startswith("추천 목록이에요: ")
 
 
 def test_the_request_warnings_come_first(domains):

@@ -24,6 +24,7 @@ import statistics
 import sys
 import time
 import uuid
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -318,10 +319,12 @@ def ending(played: list) -> str:
 
 
 def report(model: str, runs: dict, out: Path) -> str:
+    played = next(iter(runs.values()))
+    per_site = ", ".join(f"{s} {n}" for s, n in Counter(d.site for d, _ in played).items())
     lines = ["# 에이전트 대화 시험 (9-4)", "",
              f"- 시각: {datetime.datetime.now():%Y-%m-%d %H:%M}",
              f"- 모델: `{model}`, 생각 깊이(effort): {', '.join(runs)}",
-             f"- 대화 {len(next(iter(runs.values())))}개 (사이트마다 10개), 결과 파일: `{out}`",
+             f"- 대화 {len(played)}개 ({per_site}), 결과 파일: `{out}`",
              f"- 비용은 응답의 토큰 수 × 값 (입력 / 출력 / 캐시 읽기 / 캐시 쓰기, 100만 토큰당 "
              f"{' / '.join(f'${p}' for p in PRICES.get(model, ('?',) * 4))})", "",
              "## 요약", "",
