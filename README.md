@@ -147,3 +147,4 @@ claude mcp get myspike-serving      # Status: Connected. 지우기: claude mcp r
 | SPiKE_하네스_설계서 | 서빙 묶음, 추천 계산(요청 입력, 기준 점수, 점수 함수), 규칙, 규칙 전용 속성, 명세와 다섯 도메인 명세, 테스트와 기대 결과 예시 |
 | SPiKE_MCP_서버_설계서 | 서버 설정, 도구(`recommend`, `score_items`, `list_domains`)의 입력과 실제 응답, 오류, 연결과 Claude Code 등록. Step 9 설계 (초안): HTTP와 사이트별 접근 키 |
 | SPiKE_추천_에이전트_A2A_설계서 | Step 9 설계 (초안): 정한 것, 추천 에이전트의 필수 기능, A2A 규약(카드, 요청, 참고 데이터, 응답), 에이전트의 판단(Claude, 되묻기, 결과 검사, 고장), 시연 뒤의 HITL 명세 변경과 추천 이유 |
+| SPiKE_사이트_호출_안내서 | Step 9 (초안): 도메인 사이트가 우리 쪽을 부르는 법. 주소와 접근 키, MCP 도구를 HTTP로 부르는 순서, A2A 메시지와 응답, 되묻기에 답하기, 도메인별 입력 예, 대체 목록 규칙과 문제 해결 |
