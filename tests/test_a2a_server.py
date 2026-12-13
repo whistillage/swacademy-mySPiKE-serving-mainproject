@@ -241,13 +241,16 @@ def test_ask_back_then_answer_in_the_same_task():
 
 
 def test_a_new_task_in_the_same_conversation():
-    """A new message with the contextId only: a new task; the context data of the conversation is kept and a field
-    given again replaces the old one."""
-    app, brain = app_with(LIST, LIST)
-    first, second = exchange(app, KEY_C, message(text("추천"), data({"user_id": "U1", "n": 3})),
-                             lambda t: message(text("더 많이"), data({"n": 10}), context_id=t.context_id))
-    assert second.context_id == first.context_id and second.id != first.id
+    """A new message with the contextId only: a new task. With a data part its context data starts afresh (9-9b: an
+    earlier request's candidates or viewing item must not carry over); without one the earlier fields stay."""
+    app, brain = app_with(LIST, LIST, LIST)
+    first, second, third = exchange(
+        app, KEY_C, message(text("추천"), data({"user_id": "U1", "n": 3, "candidates": ["s_a"], "viewing_item": "s_v"})),
+        lambda t: message(text("더 많이"), data({"user_id": "U1", "n": 10}), context_id=t.context_id),
+        lambda t: message(text("또"), context_id=t.context_id))
+    assert second.context_id == first.context_id and second.id != first.id and third.id != second.id
     assert brain.seen[1]["data"] == {"domain": "comics", "user_id": "U1", "n": 10}
+    assert brain.seen[2]["data"] == {"domain": "comics", "user_id": "U1", "n": 10}
 
 
 def test_a_finished_task_cannot_go_on():

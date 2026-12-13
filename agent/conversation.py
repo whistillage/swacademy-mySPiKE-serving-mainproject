@@ -1,8 +1,10 @@
 """Conversations (agent·A2A design 4.6): what the agent keeps between the messages of one contextId, in memory only.
 
-A conversation belongs to one site: the same contextId from another key is another conversation. Its context data
-builds up: a field in a new message replaces the same field from before (e.g. the candidates a site sends after the
-agent asked for them join the earlier request).
+A conversation belongs to one site: the same contextId from another key is another conversation. Its context data:
+a message that starts a new task with a data part starts it afresh (9-9b: the fields of an earlier request, e.g. its
+candidates or viewing item, must not carry over into a new one); a message answering a task the agent asked back in
+adds to it, a field given again replacing the old value (e.g. the candidates a site sends after the agent asked for
+them join that request). A new task's message without a data part keeps the earlier fields.
 
 The brain's part (agent/claude_brain.py): its exchange with Claude (`messages`), only ever added to, never edited (the
 API checks that what came before a thinking block is unchanged); the system prompt and tools it was started with
@@ -43,9 +45,12 @@ class Conversation:
         """Start the brain's exchange afresh (the context data stays)."""
         self.setup, self.messages, self.owed, self.brain_turns = setup, [], [], 0
 
-    def take(self, data: dict) -> None:
-        """Add a message's context data; a field given again replaces the old value. With one domain on the key,
-        that domain is the conversation's when the site names none."""
+    def take(self, data: dict, fresh: bool = False) -> None:
+        """Add a message's context data; a field given again replaces the old value. fresh (a new task's data part):
+        the earlier fields are dropped first. With one domain on the key, that domain is the conversation's when the
+        site names none."""
+        if fresh:
+            self.data = {}
         self.data.update(data)
         if "domain" not in self.data and len(self.domains) == 1:
             self.data["domain"] = self.domains[0]

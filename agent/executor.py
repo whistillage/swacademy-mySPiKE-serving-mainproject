@@ -71,6 +71,7 @@ class RecommendExecutor(AgentExecutor):
         site = context.call_context.state["site"]
         message = context.message
         task = context.current_task
+        new = task is None
         if task is None:
             task = new_task(context.task_id, context.context_id, TaskState.TASK_STATE_SUBMITTED, history=[message])
             await event_queue.enqueue_event(task)
@@ -86,7 +87,7 @@ class RecommendExecutor(AgentExecutor):
             return
         fields = sizes(request.data)
         conversation = self.conversations.get(site.site, task.context_id, site.domains)
-        conversation.take(request.data)
+        conversation.take(request.data, fresh=new and request.has_data)
         try:
             answer = await asyncio.wait_for(self.brain.answer(site, conversation, request, task.id), self.timeout)
         except asyncio.TimeoutError:

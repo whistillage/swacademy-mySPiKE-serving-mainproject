@@ -39,6 +39,7 @@ class Request:
     text: str                                   # the customer's words, the text parts joined
     data: dict                                  # the context data that passed the checks
     warnings: list = field(default_factory=list)
+    has_data: bool = False                      # a data part came (even if no field in it passed)
 
 
 @dataclass(frozen=True)
@@ -119,4 +120,4 @@ def read_request(message: Message, domains) -> Request:
     if domain is not None and domain not in domains:
         raise Refusal("domain_not_allowed", f"이 키로 쓸 수 없는 도메인입니다: {domain!r}. "
                                             f"이 키의 도메인: {', '.join(domains)}")
-    return Request(text, data, warnings)
+    return Request(text, data, warnings, has_data=bool(data_parts))
