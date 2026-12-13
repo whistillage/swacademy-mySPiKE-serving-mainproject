@@ -182,7 +182,8 @@ def test_the_tools(domains):
     rec, score = tools["recommend"], tools["score_items"]
     basis = ["user_id", "user_items", "user_item_weights", "query_vector", "vector_model", "viewing_item"]
     assert rec.input_schema["required"] == ["domain"]
-    assert list(rec.input_schema["properties"]) == ["domain", *basis, "inputs", "n", "layout"]
+    assert list(rec.input_schema["properties"]) == ["domain", *basis, "inputs", "n", "layout", "purpose"]
+    assert rec.input_schema["properties"]["purpose"]["enum"] == ["recommend", "similar"]
     assert rec.input_schema["properties"]["n"]["anyOf"][0] == {"maximum": 100, "minimum": 1, "type": "integer"}
     assert rec.input_schema["properties"]["layout"]["enum"] == ["list", "rows"]
     assert list(rec.output_schema["properties"]) == ["domain", "dataset", "model_version", "spec_version",

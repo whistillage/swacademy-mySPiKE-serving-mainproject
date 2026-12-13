@@ -9,8 +9,9 @@ Two kinds of relation; every row of a relation is the same kind:
     item -> aux   the tail is a value ID of the bundle (auxs.csv) or a new value written as it is. The head is an item
                   of the bundle, or (interior shop_category) an item of the service's catalog outside the bundle: its
                   rows are used when it comes as the viewing item (design 3.2)
-    aux -> aux    for ⑤'s link.relation. The tail is a value ID of the bundle; the head is one too, or a new value
-                  that only comes in a request (supplement goal:sleep)
+    aux -> aux    for ⑤'s link.relation. The tail is a value ID of the bundle, or a new value that items of the file
+                  have (an item -> aux tail: supplement ing:vitamin_d, put back for the rules, 9-8); the head is a
+                  value ID, such a value, or a new value that only comes in a request (supplement goal:sleep)
 
 load_attributes() checks the file against the bundle and raises AttributesError listing every problem.
 
@@ -116,7 +117,7 @@ def load_attributes(path, bundle) -> AttributeFile:
         raise AttributesError([f"속성 파일의 머리글이 {','.join(COLUMNS)}가 아닙니다"])
 
     problems, kinds, rows, seen = [], {}, {}, set()
-    outside, items = {}, bundle.item_rows
+    outside, items, link_tails = {}, bundle.item_rows, []
 
     def bad(n: int, message: str) -> None:
         problems.append(f"{n}번째 줄: {message}")
@@ -139,16 +140,19 @@ def load_attributes(path, bundle) -> AttributeFile:
             bad(n, f"관계 {relation}의 줄이 모두 같은 종류가 아닙니다 ({'→'.join(kinds[relation])}와 "
                    f"{head_type}→{tail_type})")
             continue
-        if tail_type == "aux" and head_type == "aux" and tail not in bundle.auxs:
-            bad(n, f"값→값 관계의 꼬리 {tail}가 묶음의 값 ID(auxs.csv)가 아닙니다")
-            continue
         if (relation, head, tail) in seen:
             bad(n, "같은 줄이 앞에 있습니다")
             continue
         seen.add((relation, head, tail))
         if head_type == "item" and head not in items:
             outside.setdefault(relation, set()).add(head)
+        if head_type == "aux" and tail not in bundle.auxs:
+            link_tails.append((n, tail))
         rows.setdefault(relation, []).append((head, tail))
+    item_values = {tail for rel, kind in kinds.items() if kind == ("item", "aux") for _, tail in rows.get(rel, ())}
+    for n, tail in link_tails:
+        if tail not in item_values:
+            bad(n, f"값→값 관계의 꼬리 {tail}가 묶음의 값 ID(auxs.csv)도, 이 파일의 상품 관계에 나오는 값도 아닙니다")
     if problems:
         more = [f"그 밖에 {len(problems) - SHOWN}개"] if len(problems) > SHOWN else []
         raise AttributesError([f"속성 파일 {path.name}: {p}" for p in problems[:SHOWN]] + more)

@@ -171,7 +171,7 @@ def test_what_claude_is_given(domains):
     assert rec["properties"]["domain"]["enum"] == ["toy", "full"] and rec["required"] == ["domain"]
     assert [rec["properties"][f]["enum"] for f in ("user_items", "user_item_weights", "query_vector")] == [
         ["@user_items"], ["@user_item_weights"], ["@query_vector"]]
-    assert "vector_model" not in rec["properties"] and rec["properties"]["layout"]["enum"] == ["list", "rows"]
+    assert "vector_model" not in rec["properties"] and "purpose" not in rec["properties"] and rec["properties"]["layout"]["enum"] == ["list", "rows"]
     assert score["properties"]["candidates"]["enum"] == ["@candidates"] and score["required"] == ["domain", "candidates"]
     assert score["properties"]["n"]["maximum"] == 100
     assert "확률이나 평점이 아니다" in tools["recommend"]["description"]               # the MCP description, kept

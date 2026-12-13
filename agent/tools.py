@@ -18,6 +18,7 @@ from agent.request import MAX_N
 
 PLACEHOLDERS = ("user_items", "user_item_weights", "candidates", "query_vector")
 FILLED = ("vector_model",)                  # the code adds it, Claude does not write it
+HIDDEN = ("purpose",)                       # MCP inputs for the sites' pages, not for the agent (9-8)
 NEEDS = ("user_items", "candidates", "domain", "clarify")
 
 NOTES = {
@@ -63,7 +64,7 @@ def claude_tool(name: str, mcp_tool: dict, domains: tuple) -> dict:
         if f in props:
             props[f] = {"type": "string", "enum": [f"@{f}"],
                         "description": f"참고 데이터의 {f}. 자리표 \"@{f}\"만 쓴다 (실제 값은 에이전트가 넣는다)"}
-    for f in FILLED:
+    for f in FILLED + HIDDEN:
         props.pop(f, None)
     if name == "score_items":
         props["n"] = {"type": "integer", "minimum": 1, "maximum": MAX_N,
@@ -78,7 +79,7 @@ def claude_tools(catalog_tools: dict, domains: tuple) -> list:
 def fill(name: str, given: dict, data: dict, domains: tuple) -> tuple[dict, int | None]:
     """The server's arguments for Claude's call, and (score_items) how many candidates the answer keeps (None: the
     domain's default). Raises ToolInputError."""
-    args = {k: v for k, v in given.items() if k not in FILLED}
+    args = {k: v for k, v in given.items() if k not in FILLED + HIDDEN}
     keep = args.pop("n", None) if name == "score_items" else None
     if "domain" not in args and len(domains) == 1:
         args["domain"] = domains[0]

@@ -87,16 +87,36 @@ def test_wine(folder, tmp_path, capsys):
     assert "품종이 없는 와인 4개" in text and "다른 와인 1개: 0I3 (Walnut / Pinot)" in text
 
 
+INGREDIENTS = ["ingredient_id", "name_en", "category", "synonyms", "name_ko", "kr_status", "kr_function_tags",
+               "mfds_function_ko", "review_status"]
+CAUTIONS = ["source", "mfds_name", "ingredient_id", "caution", "pregnancy", "lactation", "children", "allergy",
+            "anticoagulant", "surgery", "medication", "daily_min", "daily_max", "unit"]
+
+
 def supplement_sources(tmp_path, allergens_rows=()) -> list:
+    """The fake bundle has no ingredient: vitamin_d comes back to item 2 from its DSLD label (the site's restore); no
+    item has zinc. Item 0 has a label (only its allergens count); item 3's name holds a gluten keyword."""
     ref = tmp_path / "reference"
     ref.mkdir()
+    write(ref / "ingredients.csv", INGREDIENTS, [
+        ("vitamin_d", "Vitamin D", "vitamin", "cholecalciferol", "비타민 D", "hfood_notified", "", "", ""),
+        ("zinc", "Zinc", "mineral", "", "아연", "hfood_notified", "", "", ""),
+        ("yohimbe", "Yohimbe (Yohimbine)", "herb", "", "요힘베", "blocked_import", "", "", "")])
+    write(ref / "item_doses.csv", ["item_id", "dsld_id", "ingredient_id", "dsld_ingredient", "amount", "unit",
+                                   "max_daily_servings", "daily_amount"], [("0I2", "3", "vitamin_d", "D", "1", "mcg", "1", "1")])
+    write(ref / "mfds_cautions.csv", CAUTIONS, [("I1", "비타민 D", "vitamin_d", "x", "1", "0", "0", "0", "0", "0", "0", "", "", ""),
+                                               ("I2", "아연", "zinc", "x", "0", "0", "0", "0", "0", "0", "0", "", "", "")])
+    write(ref / "routines.csv", ["routine_id", "name_ko", "name_en", "ingredients", "basis"],
+          [("bone", "뼈", "bone", "vitamin_d|zinc", "x")])
     write(ref / "item_allergens.csv", ["item_id", "dsld_id", "allergens", "free_of", "evidence"],
           [("0I0", "1", "soy|fish", "", ""), ("0I9", "2", "milk", "", "")])
     write(ref / "allergens.csv", ["allergen_id", "name_ko", "ingredient_id", "title_keywords", "level", "note"],
-          [("milk", "우유", "", "whey|milk", "check", "")] + list(allergens_rows))
+          [("milk", "우유", "", "whey|milk", "check", ""), ("fish", "생선", "vitamin_d", "", "check", ""),
+           ("gluten", "글루텐", "", "item 3|item 0", "check", "")] + list(allergens_rows))
     write(ref / "health_goals.csv", ["goal_id", "name_en", "name_ko"], [("sleep", "sleep", "수면")])
     write(ref / "goal_map.csv", ["source_type", "source", "goal_id", "basis"],
-          [("ingredient", "zinc", "sleep", ""), ("kr_function", "sleep quality", "sleep", "")])
+          [("ingredient", "vitamin_d", "sleep", ""), ("ingredient", "zinc", "sleep", ""),
+           ("kr_function", "sleep quality", "sleep", "")])
     kg = write(tmp_path / "v1_kg.csv", ["head_type", "head", "relation", "tail_type", "tail"], [
         ("item", "0I1", "has_diet_attribute", "aux", "diet:vegan"), ("item", "0I1", "has_diet_attribute", "aux", "diet:keto"),
         ("item", "0I9", "has_diet_attribute", "aux", "diet:vegan")])
@@ -106,18 +126,75 @@ def supplement_sources(tmp_path, allergens_rows=()) -> list:
 def test_supplement(folder, tmp_path, capsys):
     out = tmp_path / "supplement.csv"
     assert tool.main(["supplement", "--bundle", str(folder), *supplement_sources(tmp_path), "-o", str(out)]) == 0
-    assert read(out) == [["item", "0I0", "has_allergen", "aux", "soy"], ["item", "0I0", "has_allergen", "aux", "fish"],
-                         ["item", "0I1", "diet_label", "aux", "diet:vegan"]]
+    assert read(out) == [
+        ["item", "0I2", "ingredient", "aux", "ing:vitamin_d"],              # restored from the DSLD label
+        ["item", "0I0", "has_allergen", "aux", "fish"], ["item", "0I0", "has_allergen", "aux", "soy"],   # label only
+        ["item", "0I2", "has_allergen", "aux", "fish"],                     # the ingredient way (a restored ingredient)
+        ["item", "0I3", "has_allergen", "aux", "gluten"],                   # the name keyword way
+        ["item", "0I2", "pregnancy_caution", "aux", "caution:pregnancy_lactation"],
+        ["item", "0I1", "diet_label", "aux", "diet:vegan"],
+        ["aux", "goal:sleep", "goal_ingredient", "aux", "ing:vitamin_d"]]  # zinc: no item has it
     text = capsys.readouterr().out
-    assert "쓰지 않은 상품명 키워드만의 줄 1개: milk (whey|milk)" in text and "뺀 이름 1개: zinc" in text
+    assert "지식 그래프 0개 + 사이트 방식으로 되살린 주성분 0개 (vitamin_d, zinc)" in text
+    assert "가진 상품이 없는 성분의 짝 1개는 뺌" in text and "가진 상품이 없어 뺀 성분 1개: zinc" in text
+    assert "반입 차단 yohimbe" in text
 
 
 def test_supplement_mistakes(folder, tmp_path, capsys):
     sources = supplement_sources(tmp_path, [("fish", "생선", "omega_3", "fish oil", "check", "")])
     out = tmp_path / "supplement.csv"
     assert tool.main(["supplement", "--bundle", str(folder), *sources, "-o", str(out)]) == 2
-    assert "allergens.csv의 성분 omega_3가 묶음에 없습니다 (ing:omega_3)" in capsys.readouterr().out
+    assert "allergens.csv의 성분 omega_3가 ingredients.csv에 없습니다" in capsys.readouterr().out
     assert not out.exists()
+
+
+def test_ingredient_names_the_sites_way():
+    table = tool.IngredientTable([{"ingredient_id": "vitamin_d", "name_en": "Vitamin D", "synonyms": "vitamin d3|d3",
+                                   "kr_status": ""},
+                                  {"ingredient_id": "yohimbe", "name_en": "Yohimbe (Yohimbine)", "synonyms": "",
+                                   "kr_status": "blocked_import"}])
+    assert table.of("Vitamin D") == table.of("vitamin-d3") == table.of("D3 (Cholecalciferol)") == "vitamin_d"
+    assert table.of("Yohimbe") == "yohimbe" and table.of("Zinc") is None and table.of("") is None
+    assert table.status("blocked_import") == {"yohimbe"}
+    assert table.pattern("vitamin_d").search("NOW Vitamin D-3 5000 IU") and table.pattern("vitamin_d").search("Vit D3")
+    assert not table.pattern("vitamin_d").search("Vitamin Daily")
+
+
+def test_restore_ingredients_the_sites_way():
+    table = tool.IngredientTable([
+        {"ingredient_id": i, "name_en": n, "synonyms": "", "kr_status": ""}
+        for i, n in (("vitamin_d", "Vitamin D"), ("zinc", "Zinc"), ("calcium", "Calcium"), ("fish_oil", "Fish Oil"))])
+    names = {"a": "Calcium with Vitamin D", "b": "Zinc and Vitamin D", "c": "Fish Oil plus Zinc", "d": "Plain"}
+    main = {"a": None, "b": None, "c": "fish_oil", "d": None}
+    contains = {"a": {"calcium"}, "b": set(), "c": {"fish_oil"}, "d": set()}
+    report = tool.restore_ingredients(table, list(names), names, main, contains,
+                                      cats={"d": ["Zinc"]}, doses={})
+    assert report["ingredients"] == ["vitamin_d", "zinc"]       # the ones no item has
+    assert main == {"a": "vitamin_d", "b": "zinc", "c": "fish_oil", "d": "zinc"}   # title order; the category alone
+    assert contains["c"] == {"fish_oil", "zinc"}               # contains only: c keeps its KG main
+    assert report == {"ingredients": ["vitamin_d", "zinc"], "contains_added": 4, "main_set": 3}
+
+
+@pytest.mark.parametrize("label, ingredients, name, found", [
+    ({"soy"}, {"fish_oil"}, "Fish Oil", ({"soy"}, "라벨")),            # a label wins, even over the ingredient
+    (set(), {"fish_oil"}, "Fish Oil", (set(), "라벨")),                # an empty label too
+    (None, {"fish_oil"}, "Fish Oil", ({"fish"}, "성분·이름")),
+    (None, {"omega_3"}, "Krill Oil Omega-3", ({"shellfish"}, "성분·이름")),   # ingredient + name keyword
+    (None, {"omega_3"}, "Fish Omega-3", (set(), "성분·이름")),
+    (None, set(), "Wheat Germ Oil", ({"gluten"}, "성분·이름")),          # name keyword alone
+    (None, set(), "Gluten-Free Wheat Germ Oil", (set(), "성분·이름")),   # gluten-free drops gluten
+])
+def test_allergens_the_sites_way(label, ingredients, name, found):
+    by_ing = {"fish": {"fish_oil"}}
+    by_words = {"shellfish": [("omega_3", ["krill"])], "gluten": [(None, ["wheat"])]}
+    assert tool.allergens_of(label, ingredients, name, by_ing, by_words) == found
+
+
+def test_pregnancy_caution_ingredients():
+    rows = [{"ingredient_id": "a", "pregnancy": "1", "lactation": "0"}, {"ingredient_id": "b", "pregnancy": "0",
+            "lactation": "1"}, {"ingredient_id": "c", "pregnancy": "0", "lactation": "0"},
+            {"ingredient_id": "", "pregnancy": "1", "lactation": "1"}]
+    assert tool.pregnancy_caution_ingredients(rows) == {"a", "b"}
 
 
 # ---------------------------------------------------------------- interior

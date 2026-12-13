@@ -24,7 +24,7 @@ from fake_bundle import FOLDIN_SPREAD, ITEMS, MODEL_VERSION, SPREAD, write_bundl
 from serving.attributes import AttributesError, load_attributes
 from serving.bundle import load_bundle
 from serving.recommender import Recommender, RequestError
-from serving.rules import DEFAULT_LEVELS
+from serving.rules import DEFAULT_LEVELS, Attributes
 from serving.spec import SpecError, check_spec as check
 
 HEADER = "head_type,head,relation,tail_type,tail\n"
@@ -103,7 +103,8 @@ def test_the_files_relations_join_the_bundles(rec):
      "2번째 줄: 관계 in_category는 묶음에 이미 있습니다. 규칙 전용 관계는 다른 이름이어야 합니다"),
     (HEADER + "item,0I0,extra,aux,Chairs\naux,category:A,extra,aux,category:B\n",
      "3번째 줄: 관계 extra의 줄이 모두 같은 종류가 아닙니다 (item→aux와 aux→aux)"),
-    (HEADER + "aux,goal:cozy,warm,aux,Cherry\n", "2번째 줄: 값→값 관계의 꼬리 Cherry가 묶음의 값 ID(auxs.csv)가 아닙니다"),
+    (HEADER + "aux,goal:cozy,warm,aux,Cherry\n",
+     "2번째 줄: 값→값 관계의 꼬리 Cherry가 묶음의 값 ID(auxs.csv)도, 이 파일의 상품 관계에 나오는 값도 아닙니다"),
     (HEADER + "item,0I0,extra,aux,Chairs\nitem,0I0,extra,aux,Chairs\n", "3번째 줄: 같은 줄이 앞에 있습니다"),
     (HEADER + "item,0I0,extra,aux\n" * 25, "그 밖에 5개"),
 ])
@@ -113,6 +114,19 @@ def test_attribute_file_mistakes(folder, tmp_path, text, message):
     with pytest.raises(AttributesError) as e:
         load_attributes(path, load_bundle(folder))
     assert any(message in p for p in e.value.problems), e.value.problems
+
+
+def test_a_link_may_end_at_a_new_value_items_have(folder, tmp_path):
+    """9-8 (supplement ing:vitamin_d): a value -> value tail may be a new value of the file's items, in any order."""
+    path = tmp_path / "attrs.csv"
+    path.write_text(HEADER + "aux,goal:bone,goal_ing,aux,ing:vitamin_d\naux,ing:vitamin_d,pairs,aux,category:A\n"
+                    "item,0I2,main_ing,aux,ing:vitamin_d\n", encoding="utf-8", newline="\n")
+    bundle = load_bundle(folder)
+    attrs = Attributes(bundle, load_attributes(path, bundle))
+    d = attrs.aux_index["ing:vitamin_d"]
+    assert attrs.linked("goal_ing", attrs.mask([attrs.aux_index["goal:bone"]]), "forward").nonzero()[0].tolist() == [d]
+    assert attrs.relations["main_ing"].matches(attrs.mask([d])).nonzero()[0].tolist() == [2]
+    assert attrs.linked("pairs", attrs.mask([d])).nonzero()[0].tolist() == [attrs.aux_index["category:A"]]
 
 
 def test_attribute_file_unreadable(folder, tmp_path):

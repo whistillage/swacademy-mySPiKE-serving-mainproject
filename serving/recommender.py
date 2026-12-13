@@ -31,6 +31,10 @@ limits counted per row and the limits on rows.relation not used. The rows: first
 the viewing item's value, then the others by their first item's score; at most max_rows.
 
 score_items (3.6): the model scores of a service's candidates and their 0 - 1 scores among them, no rules.
+
+purpose similar (9-8, the supplement site's "비슷한 상품"): items like the given ones (user_items or viewing_item):
+scores are cosines to the mean of their unit vectors, nothing counts as bought and nothing is viewed (so the rules
+that compare with ① or ③ do nothing), the given items are left out; the boosts use the spread of one item's cosines.
 """
 
 from pathlib import Path
@@ -39,8 +43,8 @@ import numpy as np
 
 from serving.attributes import load_attributes, load_row_order
 from serving.bundle import Bundle, BundleError, load_bundle
-from serving.request import (Basis, RequestError, basis_of, listed, mean_vector, text,  # noqa: F401 (RequestError)
-                             trained_basis)
+from serving.request import (PURPOSES, Basis, RequestError, basis_of, listed, mean_vector,  # noqa: F401 (RequestError)
+                             similar_basis, text, trained_basis)
 from serving.rules import Attributes
 from serving.spec import EMPTY, Spec, load_spec
 
@@ -52,7 +56,8 @@ SAMPLE_TOLERANCE = 1e-6     # sample_scores.csv rounds to 6 decimals (off by 5e-
 SPREAD_RANK = 20            # score spread: median of (rank 1 score - rank 20 score), the left-out items not ranked
 SPREAD_ROWS = 2000          # users it is measured on: all of them up to this many, else this many evenly spaced
 ONE_ITEM_SEED = 0           # which purchased item stands for one item (score_spreads)
-SPREADS = {"trained": "학습된 사용자", "foldin": "상품 목록 평균", "one_item": "상품 하나", "photo": "사진 벡터"}   # 3.4
+SPREADS = {"trained": "학습된 사용자", "foldin": "상품 목록 평균", "one_item": "상품 하나", "photo": "사진 벡터",
+           "similar": "비슷한 상품 (코사인)"}   # 3.4
 
 
 def evenly(n: int) -> np.ndarray:
@@ -81,6 +86,8 @@ class Recommender:
         the score spread of photo vectors (3.4, the server's setting); without it they use a mean vector's.
         `row_order`: the row order file (attributes.RowOrder), if any."""
         self.bundle = bundle
+        norms = np.linalg.norm(bundle.items, axis=1, keepdims=True)
+        self.unit_items = bundle.items / np.maximum(norms, 1e-12)           # purpose similar (cosines)
         self.attribute_file = attributes
         self.attributes = Attributes(bundle, attributes)
         self.row_order = row_order
@@ -149,7 +156,8 @@ class Recommender:
                        query_vector, a mean vector's length
             one_item   one of the user's purchased items, picked at random with a fixed seed: an item people buy,
                        like an item people look at (evenly spaced items would mostly be rarely bought ones, whose
-                       spread is 20 - 35% smaller)"""
+                       spread is 20 - 35% smaller)
+            similar    the same picked items' cosines (purpose similar, 9-8)"""
         b = self.bundle
         users = evenly(len(b.user_ids))
         with_items = [r for r in users if b.purchases[r].size]
@@ -159,11 +167,16 @@ class Recommender:
         picked = np.array([rng.choice(p) for p in bought], dtype=np.int64)
         found = {"trained": gaps(b.users[users], b.items, [b.purchases[r] for r in users]),
                  "foldin": gaps(means, b.items, bought),
-                 "one_item": gaps(b.items[picked], b.items, bought)}
+                 "one_item": gaps(b.items[picked], b.items, bought),
+                 "similar": gaps(self.unit_items[picked], self.unit_items, bought)}
         return {kind: float(np.median(g)) if g else 0.0 for kind, g in found.items()}
 
-    def basis(self, **request) -> Basis:
-        """The basis of a request (request.basis_of; RequestError)."""
+    def basis(self, purpose: str = "recommend", **request) -> Basis:
+        """The basis of a request (request.basis_of; with purpose similar, request.similar_basis; RequestError)."""
+        if purpose not in PURPOSES:
+            raise RequestError(f"purpose는 {', '.join(PURPOSES)} 중 하나여야 합니다: {purpose!r}")
+        if purpose == "similar":
+            return similar_basis(self.bundle, self.unit_items, **request)
         return basis_of(self.bundle, self.attributes, **request)
 
     def input_values(self, rule, basis: Basis, warnings: list) -> np.ndarray | None:
@@ -236,13 +249,14 @@ class Recommender:
         """Steps 2 - 4 of 3.5: (model scores, scores after the rules, the items left in order, (rule name, items it
         placed) pairs, the limit rules). Warnings about the request's inputs go to `warnings`."""
         b, attrs = self.bundle, self.attributes
-        scores = b.items @ basis.vector
+        scores = (self.unit_items if basis.cosine else b.items) @ basis.vector
         adjusted = scores.copy()
         keep = np.ones(len(scores), dtype=bool)
         if spec.exclude_purchased:
             keep[basis.purchased] = False
         if basis.viewing is not None:
             keep[basis.viewing] = False
+        keep[basis.dropped] = False                  # purpose similar: the given items
         spread = self.spreads[basis.spread_kind]
         fronts, placed, limits = [], [], []
         for rule in spec.rules:
@@ -384,10 +398,12 @@ class Recommender:
         return chosen
 
     def recommend(self, user_id: str | None = None, n: int | None = None, *, user_items=None, user_item_weights=None,
-                  query_vector=None, vector_model=None, viewing_item=None, inputs=None, layout: str = "list") -> dict:
+                  query_vector=None, vector_model=None, viewing_item=None, inputs=None, layout: str = "list",
+                  purpose: str = "recommend") -> dict:
         """The top n items (default: the spec's list_length) for a request (3.1; the response of MCP server design
         3.3 without the domain, which comes with the server). Fewer than n when the rules leave fewer items.
-        layout rows (4.8): "rows" in place of "items", n items per row (default: the spec's rows.size)."""
+        layout rows (4.8): "rows" in place of "items", n items per row (default: the spec's rows.size).
+        purpose similar (9-8): items like the given user_items or viewing_item (basis "similar", see the top)."""
         if layout not in LAYOUTS:
             raise RequestError(f"layout은 {', '.join(LAYOUTS)} 중 하나여야 합니다: {layout!r}")
         if layout == "rows" and self.spec.rows is None:
@@ -396,7 +412,7 @@ class Recommender:
             n = self.spec.rows.size if layout == "rows" else self.spec.list_length
         if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_N:
             raise RequestError(f"n은 1 ~ {MAX_N} 사이의 정수여야 합니다: {n!r}")
-        basis = self.basis(user_id=user_id, user_items=user_items, user_item_weights=user_item_weights,
+        basis = self.basis(purpose, user_id=user_id, user_items=user_items, user_item_weights=user_item_weights,
                            query_vector=query_vector, vector_model=vector_model, viewing_item=viewing_item,
                            inputs=inputs)
         b = self.bundle

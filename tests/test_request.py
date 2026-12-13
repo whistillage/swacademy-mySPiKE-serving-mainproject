@@ -221,7 +221,7 @@ def test_cli_check_shows_every_spread(folder, capsys):
     assert recommend.main([str(folder)]) == 0
     out = capsys.readouterr().out
     assert ("점수 폭 (1위와 20위 차이의 중앙값): 학습된 사용자 1.562, 상품 목록 평균 4.500, 상품 하나 4.500, "
-            "사진 벡터 4.500. 사진 벡터는 상품 목록 평균의 폭") in out
+            "사진 벡터 4.500, 비슷한 상품 (코사인) 0.553. 사진 벡터는 상품 목록 평균의 폭") in out
     assert "규칙 전용 속성 파일: 없음" in out
     assert recommend.main([str(folder), "--photo-spread", "0.7"]) == 0
-    assert "사진 벡터 0.700. 사진 벡터는 서버 설정값" in capsys.readouterr().out
+    assert "사진 벡터 0.700, 비슷한 상품 (코사인) 0.553. 사진 벡터는 서버 설정값" in capsys.readouterr().out

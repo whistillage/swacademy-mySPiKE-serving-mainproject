@@ -95,7 +95,8 @@ class Recommendation(BaseModel):
     spec_version: str = Field(description="적용한 후처리 명세의 버전. none이면 규칙 없음 (산 상품만 뺌)")
     attributes_version: str = Field(description="규칙 전용 속성 파일의 sha256 앞 12자리. 없으면 none")
     user_id: str | None = Field(description="요청의 사용자 ID")
-    basis: str = Field(description="점수의 기준: user_id / user_items / query_vector / viewing_item")
+    basis: str = Field(description="점수의 기준: user_id / user_items / query_vector / viewing_item, "
+                                   "purpose similar면 similar")
     viewing_item: str | None = Field(description="요청의 보고 있는 상품")
     items: list[Item] | None = Field(None, description="목록 (layout list). 순위 순서. 규칙 때문에 n개보다 적을 수 있다")
     rows: list[Row] | None = Field(None, description="줄 모드 (layout rows)일 때 items 대신 온다. 줄의 순서대로")
@@ -222,6 +223,10 @@ def build_server(domains: dict, keys: Keys | None = None) -> MCPServer:
         layout: Annotated[Literal["list", "rows"], Field(
             description="list: 목록 하나 (기본). rows: 값(예: 카테고리)마다 한 줄 (list_domains의 rows가 있는 "
                         "도메인만)")] = "list",
+        purpose: Annotated[Literal["recommend", "similar"], Field(
+            description="recommend: 추천 (기본). similar: 주어진 상품(user_items 또는 viewing_item)과 비슷한 상품 "
+                        "(벡터 방향이 가까운 순서, 그 상품들은 뺌, 산 상품·보고 있는 상품과 비교하는 규칙은 걸리지 "
+                        "않고 안전 규칙·목록 규칙·입력값 규칙만 걸림)")] = "recommend",
     ) -> Recommendation:
         """추천 상품 목록을 순위 순서로 돌려준다. 그 도메인의 후처리 규칙(예: 이미 산 상품 빼기)이 적용된 목록이다.
 
@@ -236,7 +241,7 @@ def build_server(domains: dict, keys: Keys | None = None) -> MCPServer:
         try:
             result = recommender(domain, ctx).recommend(
                 user_id, n, user_items=user_items, user_item_weights=user_item_weights, query_vector=query_vector,
-                vector_model=vector_model, viewing_item=viewing_item, inputs=inputs, layout=layout)
+                vector_model=vector_model, viewing_item=viewing_item, inputs=inputs, layout=layout, purpose=purpose)
         except RequestError as e:
             raise ToolError(str(e)) from None
         result["attributes_version"] = result["attributes_version"] or "none"

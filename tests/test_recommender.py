@@ -29,7 +29,47 @@ def test_ranking_leaves_bought_items_out_and_breaks_ties_by_row(rec):
 def test_score_spread(rec):
     assert rec.spread == SPREAD
     assert rec.spreads == {"trained": SPREAD, "foldin": FOLDIN_SPREAD, "one_item": ONE_ITEM_SPREAD,
+                           "similar": pytest.approx(1 - 5 ** -0.5),     # U3's item 1: 1 (item 2) - 1/√5 (item 3)
                            "photo": FOLDIN_SPREAD}                     # no photo_spread: a mean vector's
+
+
+# ---------------------------------------------------------------- purpose similar (9-8)
+
+def test_similar_items_by_cosine(rec):
+    """Unit vectors: item 0 (1, 0); 1 and 2 (2, 1)/√5; 3 (0, 1); 4 (1, 2)/√5; 5 (1, 1)/√2."""
+    out = rec.recommend(user_items=["0I0"], n=3, purpose="similar")
+    assert out["basis"] == "similar" and out["user_id"] is None
+    assert [(x["item_id"], round(x["score"], 4)) for x in out["items"]] == [("0I1", 0.8944), ("0I2", 0.8944),
+                                                                             ("0I5", 0.7071)]
+    assert [x["item_id"] for x in rec.recommend(viewing_item="0I3", n=2, purpose="similar")["items"]] == ["0I4", "0I5"]
+    both = rec.recommend(user_items=["0I0", "0I3", "9X9"], n=10, purpose="similar")   # the mean of (1, 0) and (0, 1)
+    assert [x["item_id"] for x in both["items"]] == ["0I5", "0I1", "0I2", "0I4"]       # the given ones left out
+    assert "9X9" in both["warnings"][0]
+
+
+def test_similar_counts_nothing_as_bought(rec):
+    basis = rec.basis("similar", user_items=["0I0", "0I1"])
+    assert basis.purchased.size == 0 and basis.viewing is None and basis.dropped.tolist() == [0, 1]
+    assert basis.spread_kind == "similar" and basis.cosine
+    assert rec.basis(user_items=["0I0", "0I1"]).purchased.tolist() == [0, 1]           # recommend: bought
+
+
+@pytest.mark.parametrize("request_, message", [
+    ({"user_items": ["0I0"], "viewing_item": "0I1"}, "user_items나 viewing_item 중 하나만"),
+    ({}, "user_items나 viewing_item 중 하나만"),
+    ({"user_id": "U0", "user_items": ["0I0"]}, "user_items나 viewing_item만 줍니다 (뺄 것: user_id)"),
+    ({"user_items": ["0I0"], "user_item_weights": [1.0]}, "뺄 것: user_item_weights"),
+    ({"viewing_item": "9X9"}, "묶음에 없는 상품입니다 (viewing_item): 9X9"),
+    ({"user_items": ["9X9"]}, "기준이 없습니다"),
+])
+def test_similar_mistakes(rec, request_, message):
+    with pytest.raises(RequestError, match=message.replace("(", r"\(").replace(")", r"\)")):
+        rec.recommend(purpose="similar", **request_)
+
+
+def test_an_unknown_purpose(rec):
+    with pytest.raises(RequestError, match="purpose는 recommend, similar 중 하나여야 합니다"):
+        rec.recommend("U0", purpose="alike")
 
 
 def test_recommend(rec):

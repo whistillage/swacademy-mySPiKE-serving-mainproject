@@ -28,7 +28,9 @@ from dataclasses import dataclass, field
 import numpy as np
 
 BASES = ("user_id", "user_items", "query_vector", "viewing_item")     # in the order they are chosen
-SPREAD_OF = {"user_id": "trained", "user_items": "foldin", "query_vector": "photo", "viewing_item": "one_item"}
+SPREAD_OF = {"user_id": "trained", "user_items": "foldin", "query_vector": "photo", "viewing_item": "one_item",
+             "similar": "similar"}
+PURPOSES = ("recommend", "similar")    # similar (9-8): items like the given ones, nothing counted as bought
 MAX_USER_ITEMS = 500
 MAX_INPUT_VALUES = 100
 INPUT_NAME = re.compile(r"[a-z][a-z0-9_]*")
@@ -50,6 +52,8 @@ class Basis:
     outside: dict | None = None  # ③ of a viewing item outside the bundle: relation -> its aux indexes
     stand_in: bool = False       # the vector is the mean standing in for a viewing item outside the bundle
     inputs: dict = field(default_factory=dict)   # name -> values (strings)
+    cosine: bool = False         # similar: scores are cosines (unit item vectors · vector)
+    dropped: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))   # similar: the given items
 
     @property
     def spread_kind(self) -> str:
@@ -59,6 +63,29 @@ class Basis:
 def trained_basis(bundle, row: int) -> Basis:
     """A training user's basis with nothing else in the request (the self-check, the spread)."""
     return Basis("user_id", bundle.users[row], bundle.purchases[row])
+
+
+def similar_basis(bundle, unit_items: np.ndarray, user_items=None, viewing_item=None, inputs=None,
+                  **others) -> Basis:
+    """purpose similar (9-8, the supplement site's "비슷한 상품"): items like the given ones (user_items, or the one
+    viewing_item): the cosine to the mean of their unit vectors. Nothing counts as bought (① empty) and there is no
+    viewing item (③), so the rules that compare with them do nothing; the given items are left out. RequestError."""
+    given = [k for k, v in others.items() if v is not None]
+    if given:
+        raise RequestError(f"purpose similar에는 user_items나 viewing_item만 줍니다 (뺄 것: {', '.join(given)})")
+    if (user_items is None) == (viewing_item is None):
+        raise RequestError("purpose similar에는 user_items나 viewing_item 중 하나만 줍니다 (비슷한 상품을 찾을 기준 상품)")
+    if viewing_item is not None:
+        if not text(viewing_item) or viewing_item not in bundle.item_rows:
+            raise RequestError(f"묶음에 없는 상품입니다 (viewing_item): {viewing_item}")
+        rows, warnings = np.array([bundle.item_rows[viewing_item]], dtype=np.int64), []
+    else:
+        rows, _, warnings = user_rows(bundle, user_items, None)
+        if not rows.size:
+            raise RequestError("기준이 없습니다: user_items의 상품이 모두 묶음에 없습니다. " + warnings[0])
+    rows = np.unique(rows)
+    return Basis("similar", unit_items[rows].mean(axis=0), np.zeros(0, dtype=np.int64), None, tuple(warnings),
+                 inputs=({} if inputs is None else inputs_of(inputs)), cosine=True, dropped=rows)
 
 
 def mean_vector(bundle, rows, weights=None) -> np.ndarray:

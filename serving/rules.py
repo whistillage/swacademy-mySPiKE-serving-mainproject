@@ -92,8 +92,8 @@ class Attributes:
         for rel, kind in (extra.kinds.items() if extra else ()):
             found = pairs.setdefault(rel, set()) if kind == ("item", "aux") else links.setdefault(rel, set())
             for head, tail in extra.rows[rel]:
-                if kind == ("aux", "aux"):
-                    found.add((self.index_of(head), self.aux_index[tail]))
+                if kind == ("aux", "aux"):             # a tail may be a new value the file's items have (9-8)
+                    found.add((self.index_of(head), self.index_of(tail)))
                 elif head in bundle.item_rows:
                     found.add((bundle.item_rows[head], self.index_of(tail)))
                 else:
