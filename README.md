@@ -1,7 +1,7 @@
 # mySPiKE-serving
 
-SPiKE 기반 다중 도메인 추천 시스템 (서빙 파트). 학습된 벡터로 추천 목록을 만들고, 도메인별 후처리 명세를 적용해 MCP로 제공한다.
-모델 학습과 서빙 묶음 만들기는 알고리즘 파트 저장소 [swacademy-mySPiKE-mainproject](https://github.com/whistillage/swacademy-mySPiKE-mainproject)에서 한다. 설계는 `docs/`의 설계서들을 따른다 (아래 「문서」).
+SPiKE 기반 다중 도메인 추천 시스템 (서빙 파트). 학습된 벡터로 추천 목록을 만들고, 도메인별 후처리 명세를 적용해 MCP(페이지 추천)와 A2A 추천 에이전트(챗봇)로 제공한다.
+모델 학습과 서빙 묶음 만들기는 알고리즘 파트 저장소 [swacademy-mySPiKE-mainproject](https://github.com/whistillage/swacademy-mySPiKE-mainproject)에서 한다. 설계는 `docs/`의 설계서들을 따른다 (아래 「문서」). 시연 실행 묶음은 [swacademy-mySPiKE-demo-mainproject](https://github.com/whistillage/swacademy-mySPiKE-demo-mainproject)에 있다.
 
 지금 올리는 도메인은 다섯이다: `comics`, `interior_dining`, `interior_room`, `supplement`, `wine` (`configs/serve.json`).
 
@@ -16,12 +16,19 @@ mySPiKE-serving/
 │   ├── spec.py          a domain's spec: read and check against its bundle (harness design ch. 6)
 │   ├── rules.py         rule kinds: item attributes, which items a rule matches, links, degrees (harness design ch. 4)
 │   ├── recommender.py   the harness: scores, the rules, filling the list, rows, score_items, self-check (harness design ch. 3, 4)
+│   ├── extra.py         score-only extra items (harness design 3.7)
+│   ├── keys.py          the sites' access keys (MCP design 5.4)
 │   └── config.py        the server's settings: which domains it serves, loading them (MCP design 2.1)
-├── mcp_server.py        the MCP server over stdio: tools recommend, score_items, list_domains (MCP design ch. 3)
+├── mcp_server.py        the MCP server (stdio / HTTP): tools recommend, score_items, similar_users, list_domains (MCP design ch. 3)
+├── a2a_server.py        the recommendation agent's A2A server (agent design)
+├── agent/               the agent: Claude tool loop over the MCP tools, asking back, result check
 ├── recommend.py         check a bundle / show one request's recommendations from the command line
 ├── check_spec.py        check a spec against a bundle, before restarting the server
 ├── tools/
-│   └── build_attributes.py   build a domain's rule-only attribute file (and interior's row order file)
+│   ├── build_attributes.py   build a domain's rule-only attribute file (and interior's row order file)
+│   ├── make_extra_items.py   interior's extra items folder, from the site's file
+│   ├── make_key.py           make a site's access key into configs/keys.json
+│   └── dialogue_test.py      real Claude dialogue tests of the agent (dialogues.py)
 ├── configs/serve.json   the domains the server serves: name -> bundle folder, spec, attribute file, ...
 ├── specs/               one spec per domain (_example.json: the request form's example rules on interior dining)
 ├── attributes/          one rule-only attribute file per domain, interior row order files
@@ -31,7 +38,7 @@ mySPiKE-serving/
 
 ## 환경
 
-Python 3.10 이상, `numpy`, `mcp` (공식 MCP Python SDK 2.x), `pytest` (`requirements.txt`). GPU와 torch는 필요 없다 (계산은 내적과 정렬뿐). 저장소 안의 `.venv`에 설치한다 (Git에는 올리지 않음).
+Python 3.10 이상, `numpy`, `mcp` (공식 MCP Python SDK 2.x), 에이전트는 `a2a-sdk[http-server]`와 `anthropic`, 테스트는 `pytest` (`requirements.txt`). GPU와 torch는 필요 없다 (계산은 내적과 정렬뿐). 저장소 안의 `.venv`에 설치한다 (Git에는 올리지 않음).
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && .venv/bin/python -m pytest
@@ -77,19 +84,23 @@ python tools/build_attributes.py <domain> --bundle <묶음 폴더> -o attributes
 
 ## MCP 서버
 
-로컬 서버(stdio)다. MCP 클라이언트(Claude Code 같은 프로그램)가 이 프로그램을 실행하고, 표준 입출력으로 주고받는다. 기록은 표준 오류(stderr)로만 낸다.
+두 가지로 켠다. stdio: MCP 클라이언트(Claude Code 같은 프로그램)가 이 프로그램을 실행하고 표준 입출력으로 주고받는다. HTTP: 사이트가 `http://<호스트>:9301/mcp`로 부르며 사이트 접근 키가 필요하다. 기록은 표준 오류(stderr)로만 낸다.
 
 ```bash
 python mcp_server.py [--config configs/serve.json]
 #   켤 때 도메인마다 묶음 확인(자체 점검 포함), 규칙 전용 속성 확인, 명세 검사를 한다 (다섯 도메인에 4 ~ 6초)
 #   못 올린 도메인은 이유(묶음 오류, 속성 파일 오류, 명세 오류)를 기록하고 나머지만 올린다
-#   종료 코드 (켜지 못할 때): 2 설정 파일 오류 / 3 올린 도메인이 없음
+#   종료 코드 (켜지 못할 때): 2 설정 파일 오류 / 3 올린 도메인이 없음 / 4 키 파일 오류 (HTTP)
+
+python tools/make_key.py <사이트> <도메인…>        # configs/keys.json (git에 올리지 않음)에 키를 만들고 한 번만 보여 준다
+python mcp_server.py --transport http [--host 0.0.0.0 --allow-host host.docker.internal] [--port 9301]
 ```
 
 | 도구 | 입력 | 돌려주는 것 |
 |---|---|---|
-| `recommend` | `domain` (필수). 기준: `user_id`, `user_items` (500개까지, `user_item_weights`), `viewing_item`, `query_vector` + `vector_model`. `inputs` (사용자 입력값), `n` (1 ~ 100), `layout` (`list` / `rows`) | 추천 목록 또는 줄마다의 목록 (MCP 서버 설계서 3.3절). 상품마다 규칙 뒤 점수, 모델 점수, 적용된 규칙. 쓴 기준, 알림, 데이터·모델·명세·속성 파일 버전 |
-| `score_items` | `domain`, 기준 (`recommend`와 같음), `candidates` (1 ~ 1,000개) | 후보마다 모델 점수와 후보 안의 0 ~ 1 점수 (규칙은 적용하지 않음, 3.4절) |
+| `recommend` | `domain` (필수). 기준: `user_id`, `user_items` (500개까지, `user_item_weights`), `viewing_item`, `query_vector` + `vector_model`. `inputs` (사용자 입력값), `n` (1 ~ 100, `raw`는 300), `layout` (`list` / `rows`), `purpose` (`recommend` / `similar` / `raw`) | 추천 목록 또는 줄마다의 목록 (MCP 서버 설계서 3.3절). 상품마다 규칙 뒤 점수, 모델 점수, 적용된 규칙. 쓴 기준, 알림, 데이터·모델·명세·속성 파일 버전 |
+| `score_items` | `domain`, 기준 (`recommend`와 같음), `candidates` (1 ~ 1,000개), `purpose` | 후보마다 모델 점수와 후보 안의 0 ~ 1 점수 (규칙은 적용하지 않음, 3.4절) |
+| `similar_users` | `domain`, `user_id`, `n` (1 ~ 100) | 취향이 가까운 학습 사용자 (MCP 서버 설계서 3.6절) |
 | `list_domains` | 없음 | 올라와 있는 도메인과 데이터, 모델, 명세·속성 파일 버전, 사용자·상품 수, 기본 목록 길이, 줄 모드, 받을 수 있는 입력값, 벡터 길이 (3.5절) |
 
 - 응답은 구조화된 결과다. 도구마다 출력 형식(스키마)을 알리고, 같은 내용을 JSON 글자로도 보낸다.
@@ -105,6 +116,7 @@ python mcp_server.py [--config configs/serve.json]
 | `attributes` | 규칙 전용 속성 파일 | 아니오 |
 | `row_order` | 줄 순서 파일 (줄 모드에서 줄을 놓는 순서) | 아니오 |
 | `photo_spread` | 사진 벡터 요청의 점수 폭 (양수) | 아니오 |
+| `extra_items` | 점수만 매기는 추가 상품 폴더 | 아니오 |
 
 **Claude Code에 등록 (이 컴퓨터에만)**: Windows의 Claude Code에서 WSL 안의 서버를 실행하는 예.
 
@@ -113,6 +125,18 @@ claude mcp add --scope local myspike-serving -- wsl.exe -d Ubuntu -- \
     /home/<user>/Github_Projects/mySPiKE-serving/.venv/bin/python /home/<user>/Github_Projects/mySPiKE-serving/mcp_server.py
 claude mcp get myspike-serving      # Status: Connected. 지우기: claude mcp remove myspike-serving -s local
 ```
+
+## 추천 에이전트 (A2A)
+
+사이트의 챗봇이 손님의 말과 참고 데이터를 보내면 Claude(Haiku 5.5)가 MCP 도구를 불러 목록과 짧은 답을 돌려준다. MCP 서버(HTTP)가 먼저 켜져 있어야 한다.
+
+```bash
+export ANTHROPIC_API_KEY=… ANTHROPIC_WORKSPACE_ID=…     # 없으면 켜지지만 챗봇 요청은 llm_unavailable
+python a2a_server.py [--host 0.0.0.0] [--port 9302] [--mcp-url http://127.0.0.1:9301/mcp] [--model …]
+python tools/dialogue_test.py -h                        # 실제 Claude 대화 시험 (비용이 든다)
+```
+
+에이전트 카드는 `http://<호스트>:9302/.well-known/agent-card.json`. 요청·응답은 「SPiKE 사이트 호출 안내서」, 판단은 「SPiKE 추천 에이전트·A2A 설계서」.
 
 ## 명세 (`specs/`)
 
@@ -143,8 +167,8 @@ claude mcp get myspike-serving      # Status: Connected. 지우기: claude mcp r
 
 | 문서 | 내용 |
 |---|---|
-| SPiKE_추천_서빙_설계서 | Step 8, 9 전체 설계: 층 구성(서빙 묶음, 하네스, MCP 서버, 에이전트, 도메인 사이트), 저장소와 사이트 fork, 요청 흐름, 도메인별 현황, 사이트 연결 계획, 단계 계획과 커밋 |
-| SPiKE_하네스_설계서 | 서빙 묶음, 추천 계산(요청 입력, 기준 점수, 점수 함수), 규칙, 규칙 전용 속성, 명세와 다섯 도메인 명세, 테스트와 기대 결과 예시 |
-| SPiKE_MCP_서버_설계서 | 서버 설정, 도구(`recommend`, `score_items`, `list_domains`)의 입력과 실제 응답, 오류, 연결과 Claude Code 등록. Step 9 설계 (초안): HTTP와 사이트별 접근 키 |
-| SPiKE_추천_에이전트_A2A_설계서 | Step 9 설계 (초안): 정한 것, 추천 에이전트의 필수 기능, A2A 규약(카드, 요청, 참고 데이터, 응답), 에이전트의 판단(Claude, 되묻기, 결과 검사, 고장), 시연 뒤의 HITL 명세 변경과 추천 이유 |
-| SPiKE_사이트_호출_안내서 | Step 9 (초안): 도메인 사이트가 우리 쪽을 부르는 법. 주소와 접근 키, MCP 도구를 HTTP로 부르는 순서, A2A 메시지와 응답, 되묻기에 답하기, 도메인별 입력 예, 대체 목록 규칙과 문제 해결 |
+| SPiKE_추천_서빙_설계서 | Step 8, 9 전체 설계: 층 구성, 저장소와 사이트 fork, 요청 흐름, 도메인별 현황, 사이트 연결, 단계 계획과 커밋 |
+| SPiKE_하네스_설계서 | 서빙 묶음, 추천 계산, 규칙, 규칙 전용 속성, 명세와 다섯 도메인 명세, 테스트, 사이트 규칙과의 차이 |
+| SPiKE_MCP_서버_설계서 | 서버 설정, 도구 넷의 입력과 실제 응답, 오류, stdio·HTTP 연결, 접근 키 |
+| SPiKE_추천_에이전트_A2A_설계서 | 에이전트의 필수 기능, A2A 규약, 판단(Claude, 되묻기, 결과 검사, 고장), 대화 시험 결과, 시연 뒤의 HITL과 추천 이유 |
+| SPiKE_사이트_호출_안내서 | 도메인 사이트가 부르는 법: 주소와 키, MCP 순서, A2A 메시지, 되묻기, 도메인별 입력, 대체 목록, 문제 해결 |
