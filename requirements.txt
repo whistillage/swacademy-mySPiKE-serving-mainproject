@@ -10,5 +10,12 @@ mcp>=2.3,<3
 a2a-sdk[http-server]>=1.4,<2
 anthropic>=2.20,<3
 #
+# Imported by our own code directly (the SDKs above bring them too, listed here so they are not left to chance):
+pydantic>=2.14,<3                 # mcp_server.py
+starlette>=1.10,<2                # a2a_server.py
+uvicorn>=0.55,<1                  # a2a_server.py
+httpx2>=2.18,<3                   # agent/mcp_link.py
+httpx>=0.29,<1                    # tests, tools/dialogue_test.py
+#
 # Tests:
 pytest>=8
