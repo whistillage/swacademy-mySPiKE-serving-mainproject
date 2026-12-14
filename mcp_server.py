@@ -10,7 +10,13 @@ domain that fails is left out and the reason is logged; with no domain left the 
 read once: restart the server to apply a change.
 
 Four tools (MCP server design chapter 3): recommend (a list, or rows), score_items (a service's candidates scored,
-no rules), similar_users (9-9: the nearest training users) and list_domains. No tool shows or changes a spec. stdout carries the MCP messages, so every log line goes to stderr.
+no rules), similar_users (9-9: the nearest training users) and list_domains. No tool shows or changes a spec. stdout
+carries the MCP messages, so every log line goes to stderr.
+
+recommend and score_items take explain (stage B-4, 「SPiKE 추천 이유 설명 설계서」 6.1): the score reasons, for our
+agent (it fills the input itself; its Claude does not see it) and the numeric detail screen. It is not in the sites'
+call guide, but no key is kept from it: the agent calls with the site's key. The reason fields are in an answer only
+when explain is given.
 
 stdio (5.2) needs no key and may use every loaded domain. HTTP (5.3) is MCP's Streamable HTTP at /mcp: every request
 must carry a site's key (Authorization: Bearer, serving/keys.py, 5.4), or it gets HTTP 401 before any tool runs, and
@@ -73,6 +79,11 @@ VectorModel = Annotated[str | None, Field(description="query_vector를 만든 �
                                                       "query_vector와 함께")]
 ViewingItem = Annotated[str | None, Field(description="지금 보고 있는 상품 ID. 목록에서 빠지고, 그 상품과 비교하는 "
                                                       "규칙이 걸린다")]
+Explain = Annotated[Literal["card", "detail"] | None, Field(
+    description="추천 이유 (에이전트와 상세 화면용, purpose recommend만). card: 상품마다 reason(이유 문장), "
+                "reason_kind(pair 같은 속성 / one·two 가까운 상품 / context 맥락만), reason_rule(문장을 붙인 규칙), "
+                "목록에 reason_summary. detail: card + 상품마다 detail(점수의 몫, 좋아한 상품·경로·속성의 몫, 인용 구절)")]
+REASON_KIND = "이유의 종류: pair (좋아한 상품과 같은 속성), one / two (가까운 좋아한 상품), context (요청 맥락만)"
 
 
 class Item(BaseModel):
@@ -82,6 +93,10 @@ class Item(BaseModel):
     score: float = Field(description="규칙을 적용한 뒤의 점수. 순서를 정하는 값일 뿐 확률이나 평점이 아니다")
     model_score: float = Field(description="모델의 점수 (점수 올리기·내리기 규칙이 걸리면 score와 다르다)")
     applied: list[str] = Field(description="이 상품의 자리에 영향을 준 규칙의 이름")
+    reason: str | None = Field(None, description="추천 이유 문장 (explain을 줄 때만)")
+    reason_kind: str | None = Field(None, description=REASON_KIND)
+    reason_rule: str | None = Field(None, description="이유 문장 앞에 제 문장을 붙인 규칙의 이름")
+    detail: dict | None = Field(None, description="explain detail일 때 점수의 몫과 경로")
 
 
 class Row(BaseModel):
@@ -102,6 +117,7 @@ class Recommendation(BaseModel):
     viewing_item: str | None = Field(description="요청의 보고 있는 상품")
     items: list[Item] | None = Field(None, description="목록 (layout list). 순위 순서. 규칙 때문에 n개보다 적을 수 있다")
     rows: list[Row] | None = Field(None, description="줄 모드 (layout rows)일 때 items 대신 온다. 줄의 순서대로")
+    reason_summary: str | None = Field(None, description="목록의 추천 이유 요약 한 줄 (explain을 줄 때만, 없으면 null)")
     warnings: list[str] = Field(description="처리했지만 무시하거나 대신한 것 (묶음에 없는 상품, 모르는 입력값 등)")
 
 
@@ -110,6 +126,10 @@ class Score(BaseModel):
     name: str | None = Field(description="상품 이름. 묶음에 없는 후보는 null")
     score: float | None = Field(description="모델 점수. 묶음에 없는 후보는 null")
     score01: float | None = Field(description="이 후보들 안에서 0 ~ 1로 바꾼 점수 (모두 같으면 0.5). 묶음에 없는 후보는 null")
+    reason: str | None = Field(None, description="추천 이유 문장 (explain을 줄 때만). 묶음에 없는 후보는 null")
+    reason_kind: str | None = Field(None, description=REASON_KIND)
+    reason_rule: str | None = Field(None, description="score_items는 규칙이 없어 늘 null")
+    detail: dict | None = Field(None, description="explain detail일 때 점수의 몫과 경로")
 
 
 class Scores(BaseModel):
@@ -119,6 +139,8 @@ class Scores(BaseModel):
     basis: str = Field(description="점수의 기준: user_id / user_items / query_vector / viewing_item, "
                                    "purpose similar면 similar")
     items: list[Score] = Field(description="받은 순서 그대로")
+    reason_summary: str | None = Field(None, description="점수가 높은 후보(그 도메인의 기본 목록 길이만큼)의 추천 이유 "
+                                                         "요약 한 줄 (explain을 줄 때만, 없으면 null)")
     warnings: list[str]
 
 
@@ -169,8 +191,9 @@ class DomainList(BaseModel):
 
 
 def structured(model: BaseModel, drop: tuple = ()) -> CallToolResult:
-    """A tool result from a response model, the fields in `drop` left out (rows mode has no items, a list no rows)."""
-    data = {k: v for k, v in model.model_dump(mode="json").items() if k not in drop}
+    """A tool result from a response model, the fields in `drop` left out (rows mode has no items, a list no rows),
+    and the fields the answer did not set (the reason fields without explain)."""
+    data = {k: v for k, v in model.model_dump(mode="json", exclude_unset=True).items() if k not in drop}
     return CallToolResult(content=[TextContent(type="text", text=json.dumps(data, ensure_ascii=False, indent=2))],
                           structured_content=data)
 
@@ -247,6 +270,7 @@ def build_server(domains: dict, keys: Keys | None = None) -> MCPServer:
                         "(벡터 방향이 가까운 순서, 그 상품들은 뺌, 산 상품·보고 있는 상품과 비교하는 규칙은 걸리지 "
                         "않고 안전 규칙·목록 규칙·입력값 규칙만 걸림). raw: 규칙 없이 모델 점수 순서 그대로 (산 "
                         "상품과 보고 있는 상품만 뺌, 추가 상품도 들어감, 목록만, spec_version은 none)")] = "recommend",
+        explain: Explain = None,
     ) -> Recommendation:
         """추천 상품 목록을 순위 순서로 돌려준다. 그 도메인의 후처리 규칙(예: 이미 산 상품 빼기)이 적용된 목록이다.
 
@@ -261,7 +285,8 @@ def build_server(domains: dict, keys: Keys | None = None) -> MCPServer:
         try:
             result = recommender(domain, ctx).recommend(
                 user_id, n, user_items=user_items, user_item_weights=user_item_weights, query_vector=query_vector,
-                vector_model=vector_model, viewing_item=viewing_item, inputs=inputs, layout=layout, purpose=purpose)
+                vector_model=vector_model, viewing_item=viewing_item, inputs=inputs, layout=layout, purpose=purpose,
+                explain=explain)
         except RequestError as e:
             raise ToolError(str(e)) from None
         result["attributes_version"] = result["attributes_version"] or "none"
@@ -282,6 +307,7 @@ def build_server(domains: dict, keys: Keys | None = None) -> MCPServer:
             description="recommend: 모델 점수 (기본). similar: 주어진 상품과 벡터 방향이 가까운 정도. viewing_item "
                         "하나면 그 상품과의 코사인, user_items면 그 상품들의 단위 벡터 평균과의 내적 (다른 기준은 "
                         "함께 주지 않는다)")] = "recommend",
+        explain: Explain = None,
     ) -> Scores:
         """서비스가 가진 후보 상품들에 SPiKE 점수를 매겨 받은 순서 그대로 돌려준다.
 
@@ -294,10 +320,11 @@ def build_server(domains: dict, keys: Keys | None = None) -> MCPServer:
         try:
             result = recommender(domain, ctx).score_items(
                 candidates, user_id=user_id, user_items=user_items, user_item_weights=user_item_weights,
-                query_vector=query_vector, vector_model=vector_model, viewing_item=viewing_item, purpose=purpose)
+                query_vector=query_vector, vector_model=vector_model, viewing_item=viewing_item, purpose=purpose,
+                explain=explain)
         except RequestError as e:
             raise ToolError(str(e)) from None
-        return Scores(domain=domain, **result)
+        return structured(Scores(domain=domain, **result))
 
     @tool
     def similar_users(
@@ -393,8 +420,11 @@ def start(argv=None) -> MCPServer | int:
         log.error("올린 도메인이 없어 서버를 켜지 않습니다 (%s)", a.config)
         return 3
     for name, r in domains.items():
-        log.info("도메인 %s: %s / %s, 명세 %s, 속성 파일 %s", name, r.bundle.dataset, r.bundle.model_version,
-                 r.spec.label, r.attributes_version or "none")
+        log.info("도메인 %s: %s / %s, 명세 %s, 속성 파일 %s, 추천 이유 %s", name, r.bundle.dataset,
+                 r.bundle.model_version, r.spec.label, r.attributes_version or "none",
+                 "있음" if r.reasons is not None else "없음")
+        if r.reasons_problem:
+            log.warning("도메인 %s는 추천 이유 없이 올렸습니다: %s", name, r.reasons_problem)
     for s in [] if keys is None else keys.sites:
         log.info("키 %s (%s): %s", s.site, key_prefix(s.key), ", ".join(s.domains))
         missing = [d for d in s.domains if d not in domains]

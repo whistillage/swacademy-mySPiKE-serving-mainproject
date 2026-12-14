@@ -41,6 +41,7 @@ TOLERANCE = 1e-5                  # largest |vector from the parts - the bundle'
 VECTOR_FILES = ("entity_own.f32", "entity_text.f32", "entity_hop1.f32", "relation_emb.f32", "user_own.f32",
                 "user_norm.f32", "edge_coef.f32")
 FILES = (*VECTOR_FILES, "edges.i32", "train_items.txt")
+GROUPS = ("user_own", "record_own", "record_text", "attribute_own", "attribute_text", "second_hop")   # groups()
 
 
 class ExplainError(Exception):
@@ -81,10 +82,12 @@ class Parts:
         """The edges whose head is `node` (the ones its E_k sums over), in file order."""
         return self.by_head[self.head_start[node]:self.head_start[node + 1]]
 
-    def messages(self, edges: np.ndarray, k: int) -> np.ndarray:
-        """msg_k(e) for the given edges (k = 1, 2): [edges, dim] float64."""
+    def messages(self, edges: np.ndarray, k: int, source: np.ndarray | None = None) -> np.ndarray:
+        """msg_k(e) for the given edges (k = 1, 2): [edges, dim] float64. `source` in place of E_{k-1} gives the
+        message of that part of it (msg_1 is linear in E0 = own + text, so its own and text messages add up)."""
         e = self.edges[edges]
-        source = self.e0 if k == 1 else self.hop1
+        if source is None:
+            source = self.e0 if k == 1 else self.hop1
         v = source[e[:, 1]].astype(np.float64) * self.relation[e[:, 2] - 1]
         m, dim = v.shape
         return (v.reshape(m, self.heads, dim // self.heads)
@@ -245,3 +248,33 @@ class Explainer:
         vector = np.average(self.bundle.items[rows], axis=0, weights=w)
         item_own, item_paths = self.item_side(vector, b)
         return Split(b, float(vector @ item), 0.0, records, paths, item_own, item_paths)
+
+    def groups(self, b: int, user: int | None = None, rows=None, weights=None) -> dict:
+        """Item b's score split into the groups of the design's 2.3 (the detail screen): the user's own vector,
+        the records' own and text parts, the first hop's own and text parts (the attributes the liked items lead to),
+        and the second hop (user_items, viewing_item: the given items' msg_2, not split further). For a training
+        user (user) or given items (rows, weights as split_items takes them). They add up to the score."""
+        p = self.parts
+        item = self.bundle.items[b].astype(np.float64)
+        out = dict.fromkeys(GROUPS, 0.0)
+        if user is not None:
+            rows, w = p.train[user]
+            m1, m2 = p.user_norm[user].astype(np.float64)
+            out["user_own"] = float(p.user_own[user].astype(np.float64) @ item)
+            out["record_own"] = float(w @ (p.own[rows].astype(np.float64) @ item)) / m1
+            out["record_text"] = float(w @ (p.text[rows].astype(np.float64) @ item)) / m1
+            scale = w / m2
+        else:
+            rows = np.asarray(rows, dtype=np.int64)
+            w = np.ones(len(rows)) if weights is None else np.asarray(weights, dtype=np.float64)
+            w = w / w.sum()
+            out["record_own"] = float(w @ (p.own[rows].astype(np.float64) @ item))
+            scale = w
+        for j, s in zip(rows.tolist(), scale.tolist()):
+            e = p.out_edges(j)
+            if e.size:
+                out["attribute_own"] += s * float((p.messages(e, 1, p.own) @ item).sum())
+                out["attribute_text"] += s * float((p.messages(e, 1, p.text) @ item).sum())
+                if user is None:
+                    out["second_hop"] += s * float((p.messages(e, 2) @ item).sum())
+        return out

@@ -3,16 +3,20 @@
     {"domains": {"interior_room": {"bundle": "../mySPiKE/data/.../export", "spec": "specs/interior_room.json",
                                    "attributes": "attributes/interior_room.csv",
                                    "row_order": "attributes/interior_room_rows.csv", "photo_spread": 0.736,
-                                   "extra_items": "../mySPiKE/data/.../extra_photo_text"}}}
+                                   "extra_items": "../mySPiKE/data/.../extra_photo_text",
+                                   "reasons": "reasons/interior_room.json"}}}
 
 A domain name is what clients call it by, kept apart from the data version: a new bundle keeps the name. "spec" may
 be left out: the domain then has no rules (the model's order, purchased items left out). "attributes" (the rule-only
 attribute file), "row_order" (the row order file) and "photo_spread" (the score spread of photo vectors, harness
 design 3.4) may be left out too (MCP server design 2.1), and so may "extra_items" (the score-only extra items
-folder, extra.py, 9-9). Relative paths start at the root of this repository.
+folder, extra.py, 9-9) and "reasons" (the score reasons' template, reasons.py, B-4: without it, or when the bundle
+has no explain/ or phrases/ folder, the domain gives no reasons). Relative paths start at the root of this
+repository.
 
 load_domains() loads every domain it can: a domain whose bundle fails a check or whose attribute file, row order file
-or spec has mistakes is left out, with the reason, and the others still load. A mistake in the settings file itself
+or spec has mistakes is left out, with the reason, and the others still load. A problem with the reasons only
+leaves the domain without them (Recommender.reasons_problem). A mistake in the settings file itself
 stops everything (ConfigError).
 """
 
@@ -30,9 +34,9 @@ from serving.spec import SpecError
 ROOT = Path(__file__).resolve().parents[1]            # this repository
 DEFAULT_CONFIG = ROOT / "configs" / "serve.json"
 NAME = re.compile(r"[a-z][a-z0-9_]*")
-ENTRY_KEYS = ("bundle", "spec", "attributes", "row_order", "photo_spread", "extra_items")
+ENTRY_KEYS = ("bundle", "spec", "attributes", "row_order", "photo_spread", "extra_items", "reasons")
 FILE_KEYS = {"spec": "명세 파일", "attributes": "규칙 전용 속성 파일", "row_order": "줄 순서 파일",
-             "extra_items": "추가 상품 폴더"}
+             "extra_items": "추가 상품 폴더", "reasons": "이유 틀 파일"}
 
 
 class ConfigError(Exception):
@@ -48,6 +52,7 @@ class DomainEntry:
     row_order: Path | None = None
     photo_spread: float | None = None
     extra_items: Path | None = None
+    reasons: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -93,7 +98,7 @@ def read_config(path=DEFAULT_CONFIG, root: Path = ROOT) -> list:
             paths = {key: root / entry[key] if key in entry else None for key in FILE_KEYS}
             entries.append(DomainEntry(name, root / entry["bundle"], paths["spec"], paths["attributes"],
                                        paths["row_order"], None if spread is None else float(spread),
-                                       paths["extra_items"]))
+                                       paths["extra_items"], paths["reasons"]))
     if problems:
         raise ConfigError(f"설정 파일의 틀린 곳 ({path}):\n" + "\n".join(f"  {p}" for p in problems))
     return entries
@@ -105,7 +110,7 @@ def load_domains(entries: list) -> tuple:
     for e in entries:
         try:
             loaded[e.name] = Recommender.open(e.bundle, e.spec, e.attributes, e.photo_spread, e.row_order,
-                                             e.extra_items)
+                                             e.extra_items, e.reasons)
         except BundleError as err:
             failures.append(Failure(e.name, f"묶음 오류: {err}"))
         except AttributesError as err:

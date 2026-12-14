@@ -43,6 +43,13 @@ The interior site (9-9):
     recommend purpose raw               the model's order with no rule at all: the bought items and the viewing item
                                         left out, n up to MAX_RAW_N, a list only (the site's "리뷰어로 체험하기")
     similar_users                       the users whose trained vectors are nearest (cosine), the user left out
+
+Score reasons (stage B-4, 「SPiKE 추천 이유 설명 설계서」 6.1): with explain "card" (or "detail") recommend and score_items
+add each item's reason, reason_kind and reason_rule (and "detail", the numbers behind it) and the list's
+reason_summary (reasons.py). Only purpose recommend. score_items gives every candidate in the bundle its reason (null
+for one outside it); its summary is over the best list_length candidates. A domain whose reasons did not load (no
+"reasons" in its settings, no explain/ or phrases/ folder, or a mistake in them: reasons_problem) gives the fields as
+null, with a warning; the list itself is the same either way.
 """
 
 from dataclasses import replace
@@ -53,7 +60,9 @@ import numpy as np
 
 from serving.attributes import load_attributes, load_row_order
 from serving.bundle import Bundle, BundleError, load_bundle
+from serving.explain import ExplainError
 from serving.extra import ExtraItems, load_extra
+from serving.reasons import Reasons, ReasonsError
 from serving.request import (PURPOSES, Basis, RequestError, basis_of, listed, mean_vector,  # noqa: F401 (RequestError)
                              similar_basis, text, trained_basis)
 from serving.rules import Attributes
@@ -67,6 +76,8 @@ MAX_SIMILAR_USERS = 100
 DEFAULT_SIMILAR_USERS = 30
 MAX_INPUT_VALUES_SHOWN = 100    # input_info: more values than this -> their count only
 LAYOUTS = ("list", "rows")
+EXPLAIN = ("card", "detail")
+NO_REASONS = "이 도메인은 추천 이유를 만들 자료가 없어 이유를 넣지 않았습니다"
 SAMPLE_TOLERANCE = 1e-6     # sample_scores.csv rounds to 6 decimals (off by 5e-7 at most): within this is the same
 SPREAD_RANK = 20            # score spread: median of (rank 1 score - rank 20 score), the left-out items not ranked
 SPREAD_ROWS = 2000          # users it is measured on: all of them up to this many, else this many evenly spaced
@@ -120,12 +131,16 @@ class Recommender:
         self.spreads = self.score_spreads()
         self.spreads["photo"] = self.spreads["foldin"] if photo_spread is None else float(photo_spread)
         self.photo_spread_given = photo_spread is not None
+        self.reasons = None                  # Reasons, when the domain's reasons loaded (open())
+        self.reasons_problem = None          # why they did not, when its settings name a template
 
     @classmethod
     def open(cls, folder, spec_file=None, attributes_file=None, photo_spread=None, row_order_file=None,
-             extra_folder=None) -> "Recommender":
+             extra_folder=None, reasons_file=None) -> "Recommender":
         """Load and check a bundle, the self-check included, and its extra items (BundleError), then read its
-        attribute file and row order file (AttributesError) and spec (SpecError)."""
+        attribute file and row order file (AttributesError) and spec (SpecError), then its reasons (the template
+        reasons_file with the bundle's explain/ and phrases/): a problem there leaves the domain without reasons
+        (reasons_problem), not out."""
         bundle = load_bundle(Path(folder))
         attributes = None if attributes_file is None else load_attributes(attributes_file, bundle)
         extra = None if extra_folder is None else load_extra(extra_folder, bundle)
@@ -135,7 +150,37 @@ class Recommender:
         rec.check_samples()
         if spec_file is not None:
             rec.spec = load_spec(spec_file, rec.attributes)
+        if reasons_file is not None:
+            try:
+                rec.reasons = Reasons.open(rec.bundle, reasons_file, rec.spec)
+                if rec.reasons is None:
+                    rec.reasons_problem = "번들 옆에 explain/ 또는 phrases/ 폴더가 없습니다"
+            except (ReasonsError, ExplainError) as e:
+                rec.reasons_problem = str(e)
         return rec
+
+    def check_explain(self, explain, purpose: str) -> None:
+        if explain is None:
+            return
+        if explain not in EXPLAIN:
+            raise RequestError(f"explain은 {', '.join(EXPLAIN)} 중 하나여야 합니다: {explain!r}")
+        if purpose != "recommend":
+            raise RequestError(f"explain은 purpose recommend에서만 씁니다 (purpose {purpose})")
+
+    def add_reasons(self, basis: Basis, items: list, explain: str, warnings: list, summary_n=None) -> str | None:
+        """Put each item's reason fields into its dict (reasons.cards) and give the summary; null fields and a
+        warning for a domain without reasons."""
+        if self.reasons is None:
+            warnings.append(NO_REASONS)
+            for it in items:
+                it.update(reason=None, reason_kind=None, reason_rule=None)
+                if explain == "detail":
+                    it["detail"] = None
+            return None
+        cards, summary = self.reasons.cards(basis, items, detail=explain == "detail", summary_n=summary_n)
+        for it, card in zip(items, cards):
+            it.update(card)
+        return summary
 
     @property
     def attributes_version(self) -> str | None:
@@ -430,14 +475,16 @@ class Recommender:
 
     def recommend(self, user_id: str | None = None, n: int | None = None, *, user_items=None, user_item_weights=None,
                   query_vector=None, vector_model=None, viewing_item=None, inputs=None, layout: str = "list",
-                  purpose: str = "recommend") -> dict:
+                  purpose: str = "recommend", explain: str | None = None) -> dict:
         """The top n items (default: the spec's list_length) for a request (3.1; the response of MCP server design
         3.3 without the domain, which comes with the server). Fewer than n when the rules leave fewer items.
         layout rows (4.8): "rows" in place of "items", n items per row (default: the spec's rows.size).
         purpose similar (9-8): items like the given user_items or viewing_item (basis "similar", see the top).
-        purpose raw (9-9): the model's order, no rule, extra items included, n up to MAX_RAW_N, a list only."""
+        purpose raw (9-9): the model's order, no rule, extra items included, n up to MAX_RAW_N, a list only.
+        explain (B-4): the reasons (module docstring); in rows, the summary is over every row."""
         if purpose not in PURPOSES:
             raise RequestError(f"purpose는 {', '.join(PURPOSES)} 중 하나여야 합니다: {purpose!r}")
+        self.check_explain(explain, purpose)
         raw = purpose == "raw"
         if layout not in LAYOUTS:
             raise RequestError(f"layout은 {', '.join(LAYOUTS)} 중 하나여야 합니다: {layout!r}")
@@ -476,6 +523,9 @@ class Recommender:
                            for v, ranked in self.rank_rows(basis, self.spec, n, warnings)]
         else:
             out["items"] = items(self.rank(basis, self.spec, n, warnings))
+        if explain is not None:
+            listed_items = out["items"] if "items" in out else [it for row in out["rows"] for it in row["items"]]
+            out["reason_summary"] = self.add_reasons(basis, listed_items, explain, warnings)
         out["warnings"] = list(dict.fromkeys(warnings))
         return out
 
@@ -492,12 +542,13 @@ class Recommender:
         return [(i, float(scores[i]), float(scores[i]), []) for i in order.tolist()]
 
     def score_items(self, candidates, *, user_id=None, user_items=None, user_item_weights=None, query_vector=None,
-                    vector_model=None, viewing_item=None, purpose: str = "recommend") -> dict:
+                    vector_model=None, viewing_item=None, purpose: str = "recommend", explain: str | None = None) -> dict:
         """The candidates' model scores and 0 - 1 scores among them, in the order given (3.6; MCP server design 3.4
         without the domain). No rules, nothing left out. The extra items count as items; a candidate outside both
         gets null. purpose similar (9-9): the cosines to the given user_items or viewing_item (similar_basis)."""
         if purpose not in SCORE_PURPOSES:
             raise RequestError(f"score_items의 purpose는 {', '.join(SCORE_PURPOSES)} 중 하나여야 합니다: {purpose!r}")
+        self.check_explain(explain, purpose)
         if not isinstance(candidates, (list, tuple)) or not all(text(c) for c in candidates):
             raise RequestError("candidates는 상품 ID(문자열)의 목록이어야 합니다")
         if not 1 <= len(candidates) <= MAX_CANDIDATES:
@@ -521,8 +572,17 @@ class Recommender:
         missing = list(dict.fromkeys(c for c, r in zip(candidates, rows) if r is None))
         if missing:
             warnings.append(f"묶음에 없는 후보라 점수가 없습니다 ({len(missing)}개): {listed(missing)}")
-        return {"dataset": b.dataset, "model_version": b.model_version, "basis": basis.kind, "items": items,
-                "warnings": warnings}
+        out = {"dataset": b.dataset, "model_version": b.model_version, "basis": basis.kind, "items": items}
+        if explain is not None:
+            scored = sorted((it for it in items if it["score"] is not None), key=lambda it: -it["score"])
+            for it in items:
+                if it["score"] is None:
+                    it.update(reason=None, reason_kind=None, reason_rule=None)
+                    if explain == "detail":
+                        it["detail"] = None
+            out["reason_summary"] = self.add_reasons(basis, scored, explain, warnings, self.spec.list_length)
+        out["warnings"] = warnings
+        return out
 
     @cached_property
     def unit_users(self) -> np.ndarray:

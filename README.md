@@ -17,6 +17,8 @@ mySPiKE-serving/
 │   ├── rules.py         rule kinds: item attributes, which items a rule matches, links, degrees (harness design ch. 4)
 │   ├── recommender.py   the harness: scores, the rules, filling the list, rows, score_items, self-check (harness design ch. 3, 4)
 │   ├── extra.py         score-only extra items (harness design 3.7)
+│   ├── explain.py       score reasons: a score split exactly into parts, from the bundle's explain/ (reasons design ch. 4)
+│   ├── reasons.py       score reasons: picking one per item, the card sentence, the list summary, the detail (ch. 4, 5)
 │   ├── keys.py          the sites' access keys (MCP design 5.4)
 │   └── config.py        the server's settings: which domains it serves, loading them (MCP design 2.1)
 ├── mcp_server.py        the MCP server (stdio / HTTP): tools recommend, score_items, similar_users, list_domains (MCP design ch. 3)
@@ -33,6 +35,7 @@ mySPiKE-serving/
 ├── configs/serve.json   the domains the server serves: name -> bundle folder, spec, attribute file, ...
 ├── specs/               one spec per domain (_example.json: the request form's example rules on interior dining)
 ├── attributes/          one rule-only attribute file per domain, interior row order files
+├── reasons/             one score reasons template per domain: sentence ends, verbs, wording per relation
 ├── tests/               pytest (fake_bundle.py: a tiny bundle for the tests)
 └── docs/                design documents (PDF)
 ```
@@ -99,8 +102,8 @@ python mcp_server.py --transport http [--host 0.0.0.0 --allow-host host.docker.i
 
 | 도구 | 입력 | 돌려주는 것 |
 |---|---|---|
-| `recommend` | `domain` (필수). 기준: `user_id`, `user_items` (500개까지, `user_item_weights`), `viewing_item`, `query_vector` + `vector_model`. `inputs` (사용자 입력값), `n` (1 ~ 100, `raw`는 300), `layout` (`list` / `rows`), `purpose` (`recommend` / `similar` / `raw`) | 추천 목록 또는 줄마다의 목록 (MCP 서버 설계서 3.3절). 상품마다 규칙 뒤 점수, 모델 점수, 적용된 규칙. 쓴 기준, 알림, 데이터·모델·명세·속성 파일 버전 |
-| `score_items` | `domain`, 기준 (`recommend`와 같음), `candidates` (1 ~ 1,000개), `purpose` | 후보마다 모델 점수와 후보 안의 0 ~ 1 점수 (규칙은 적용하지 않음, 3.4절) |
+| `recommend` | `domain` (필수). 기준: `user_id`, `user_items` (500개까지, `user_item_weights`), `viewing_item`, `query_vector` + `vector_model`. `inputs` (사용자 입력값), `n` (1 ~ 100, `raw`는 300), `layout` (`list` / `rows`), `purpose` (`recommend` / `similar` / `raw`), `explain` (아래) | 추천 목록 또는 줄마다의 목록 (MCP 서버 설계서 3.3절). 상품마다 규칙 뒤 점수, 모델 점수, 적용된 규칙. 쓴 기준, 알림, 데이터·모델·명세·속성 파일 버전 |
+| `score_items` | `domain`, 기준 (`recommend`와 같음), `candidates` (1 ~ 1,000개), `purpose`, `explain` | 후보마다 모델 점수와 후보 안의 0 ~ 1 점수 (규칙은 적용하지 않음, 3.4절) |
 | `similar_users` | `domain`, `user_id`, `n` (1 ~ 100) | 취향이 가까운 학습 사용자 (MCP 서버 설계서 3.6절) |
 | `list_domains` | 없음 | 올라와 있는 도메인과 데이터, 모델, 명세·속성 파일 버전, 사용자·상품 수, 기본 목록 길이, 줄 모드, 받을 수 있는 입력값, 벡터 길이 (3.5절) |
 
@@ -118,6 +121,7 @@ python mcp_server.py --transport http [--host 0.0.0.0 --allow-host host.docker.i
 | `row_order` | 줄 순서 파일 (줄 모드에서 줄을 놓는 순서) | 아니오 |
 | `photo_spread` | 사진 벡터 요청의 점수 폭 (양수) | 아니오 |
 | `extra_items` | 점수만 매기는 추가 상품 폴더 | 아니오 |
+| `reasons` | 추천 이유 틀 파일 (`reasons/<도메인>.json`). 번들 곁 `explain/`, `phrases/`와 함께 쓴다. 없거나 그 폴더들에 문제가 있으면 도메인은 이유 없이 올라온다 (켤 때 기록) | 아니오 |
 
 **Claude Code에 등록 (이 컴퓨터에만)**: Windows의 Claude Code에서 WSL 안의 서버를 실행하는 예.
 
@@ -139,7 +143,20 @@ python tools/dialogue_test.py -h                        # 실제 Claude 대화 �
 
 에이전트 카드는 `http://<호스트>:9302/.well-known/agent-card.json`. 요청·응답은 「SPiKE 사이트 호출 안내서」, 판단은 「SPiKE 추천 에이전트·A2A 설계서」.
 
-## 추천 이유 구절
+## 추천 이유
+
+`recommend`, `score_items`에 `explain`을 주면 추천 이유가 붙는다 (단계 B-4, 「SPiKE 추천 이유 설명 설계서」 6.1절). 추천
+에이전트와 숫자 상세 화면이 쓰는 입력이라 사이트 호출 안내서에는 없다. `purpose` `recommend`에서만 쓴다.
+
+- `card`: 상품마다 `reason` (이유 문장), `reason_kind` (`pair` 좋아한 상품과 같은 속성 / `one`, `two` 가까운 좋아한 상품 /
+  `context` 요청 맥락만), `reason_rule` (제 문장을 앞에 붙인 규칙), 목록에 `reason_summary` (한 줄 요약, 없으면 null).
+  `score_items`의 요약은 점수가 높은 후보 중 그 도메인의 기본 목록 길이만큼으로 만든다. 묶음에 없는 후보는 이유가 null이다.
+- `detail`: `card` + 상품마다 `detail`: 점수의 몫 (`shares`: 손님 고유, 기록의 고유·글, 1단계 속성의 고유·글, 2단계. 합 1),
+  몫이 큰 좋아한 상품·경로·공유 속성 (속성은 관계 가중치와 함께), 인용한 구절 (한국어, 영어 원문, 근거).
+  사진 벡터 기준, 사진 글로 만든 추가 상품처럼 나눌 수 없으면 `split` false와 그 까닭만.
+- 이유 자료가 없는 도메인은 이유 칸이 null이고 `warnings`에 적힌다. `explain`이 없으면 응답은 전과 같다.
+
+### 한국어 구절
 
 추천 이유에 쓰는 한국어 구절(단계 B-2, 「SPiKE 추천 이유 설명 설계서」 5.2절)은 도메인마다 한 번 만든다. 비용이 들고 (다섯 도메인 약 $13.5),
 결과는 번들 곁 `<학습 폴더>/phrases/`(git 밖)에 생긴다. 구절마다 근거(상품 정보, 후기, 둘 다, 설명 글의 판단)를 첫머리로 밝힌다.

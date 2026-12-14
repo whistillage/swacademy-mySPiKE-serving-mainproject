@@ -18,7 +18,8 @@ from agent.request import MAX_N
 
 PLACEHOLDERS = ("user_items", "user_item_weights", "candidates", "query_vector")
 FILLED = ("vector_model",)                  # the code adds it, Claude does not write it
-HIDDEN = ("purpose",)                       # MCP inputs for the sites' pages, not for the agent (9-8)
+HIDDEN = ("purpose", "explain")             # MCP inputs Claude does not write: purpose is for the sites' pages
+                                            # (9-8); explain the agent's code fills in (stage B-5)
 NEEDS = ("user_items", "candidates", "domain", "clarify")
 
 NOTES = {

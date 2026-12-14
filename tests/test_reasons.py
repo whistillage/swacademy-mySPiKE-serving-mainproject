@@ -277,3 +277,54 @@ def test_spec_reason_keys(run):
     text = "\n".join(e.value.problems)
     assert "상품을 올리거나 남기는 규칙" in text and "80자 이하" in text
     assert "reason_weights.nope" in text and "reason_weights.has_color: 0보다 큰 수" in text
+
+
+# ---------------------------------------------------------------- the numeric detail (B-4)
+
+def test_groups_add_up_to_the_score(run):
+    b = load_bundle(run / "export")
+    x = Explainer(b, load_parts(b))
+    for i in range(N_ITEMS):
+        for u in range(len(USERS)):
+            assert sum(x.groups(i, user=u).values()) == pytest.approx(float(b.users[u] @ b.items[i]), abs=1e-5)
+        g = x.groups(i, rows=[0, 3], weights=[2.0, 1.0])
+        assert sum(g.values()) == pytest.approx(x.split_items([0, 3], [2.0, 1.0], i).score, abs=1e-5)
+    g = x.groups(1, user=0)              # own -4, item 0 record 4.5, its paths: category A 1, white 0.5
+    assert g == pytest.approx({"user_own": -4.0, "record_own": 4.5, "record_text": 0.0, "attribute_own": 1.5,
+                               "attribute_text": 0.0, "second_hop": 0.0})
+
+
+def test_detail(run):
+    r = reasons(run)
+    basis = basis_of(r.bundle, Attributes(r.bundle), user_id="U0")
+    out, _ = r.cards(basis, [{"item_id": "0I1", "applied": []}], detail=True)
+    d = out[0]["detail"]
+    assert (d["split"], d["score"]) == (True, 2.0)
+    assert d["shares"] == pytest.approx({"user_own": -2.0, "record_own": 2.25, "record_text": 0.0,
+                                         "attribute_own": 0.75, "attribute_text": 0.0, "second_hop": 0.0})
+    assert d["liked"] == [{"item_id": "0I0", "name": "Item 0, red", "share": 3.0}]
+    assert d["paths"][0] == {"liked_id": "0I0", "via_id": "category:A", "via": "A계열", "relation": "in_category",
+                             "share": 0.5}
+    assert d["attributes"] == [{"value_id": "category:A", "value": "A계열", "relation": "in_category", "share": 0.5,
+                                "weight": pytest.approx(1 / np.log(2 + 3), abs=1e-6)}]     # three items in A
+    assert d["quote"] == {"ko": "상품 정보에 따르면 A계열 상품이에요", "en": "In A.", "source": "listing"}
+    assert "detail" not in r.cards(basis, [{"item_id": "0I1", "applied": []}])[0][0]
+
+
+def test_detail_of_what_is_not_split(run):
+    r = reasons(run)
+    photo = basis_of(r.bundle, Attributes(r.bundle), query_vector=[0, 3], vector_model=r.bundle.model_version)
+    out, summary = r.cards(photo, [{"item_id": "0I1", "applied": []}], detail=True)
+    assert out[0]["reason"] == "올려 주신 사진에 가까운 상품이에요" and summary is None
+    assert out[0]["detail"] == {"split": False, "note": "사진 벡터 기준이라 점수를 나눌 수 없습니다"}
+    basis = basis_of(r.bundle, Attributes(r.bundle), user_id="U0")
+    out, _ = r.cards(basis, [{"item_id": "0X0", "applied": []}], detail=True)          # not in the bundle
+    assert out[0]["detail"]["note"] == "사진 글로 만든 상품이라 점수를 나눌 수 없습니다"
+
+
+def test_summary_of_the_first_items(run):
+    r = reasons(run)
+    basis = basis_of(r.bundle, Attributes(r.bundle), user_id="U0")
+    items = [{"item_id": i, "applied": []} for i in ("0I4", "0I1", "0I2")]
+    assert r.cards(basis, items)[1] == "이번 추천은 주로 카테고리와 색상 취향을 따라 골랐어요"
+    assert r.cards(basis, items, summary_n=1)[1] == "구매하신 「Item 0」 중심으로 골랐어요"     # 0I4's one liked item

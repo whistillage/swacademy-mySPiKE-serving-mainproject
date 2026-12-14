@@ -107,6 +107,8 @@ def test_the_repository_config():
     run = ROOT / "../mySPiKE/data/interior_room_v4b_mu3/train/20261209-170656_spike-ar007"
     assert entries["interior_room"].extra_items == run / "extra_photo_text"           # 9-9: the photo-text items
     assert all(e.extra_items is None for name, e in entries.items() if name != "interior_room")
+    assert all(e.reasons == ROOT / "reasons" / f"{name}.json" and e.reasons.is_file()       # B-4: the score reasons
+               for name, e in entries.items())
 
 
 def test_the_repository_specs_load():
@@ -127,7 +129,7 @@ BAD = [
     ({"domains": {"Toy": {"bundle": "b"}}}, "'Toy': 도메인 이름은 영어 소문자로 시작하고"),
     ({"domains": {"toy": "b"}}, "toy: 객체여야 합니다"),
     ({"domains": {"toy": {"bundle": "b", "rules": []}}},
-     "toy.rules: 모르는 키입니다 (bundle, spec, attributes, row_order, photo_spread, extra_items 중 하나)"),
+     "toy.rules: 모르는 키입니다 (bundle, spec, attributes, row_order, photo_spread, extra_items, reasons 중 하나)"),
     ({"domains": {"toy": {"bundle": "b", "extra_items": 1}}}, "toy.extra_items: 추가 상품 폴더의 경로(문자열)여야"),
     ({"domains": {"toy": {}}}, "toy.bundle: 서빙 묶음 폴더의 경로(문자열)가 있어야 합니다"),
     ({"domains": {"toy": {"bundle": "b", "spec": ""}}}, "toy.spec: 명세 파일의 경로(문자열)여야 합니다. 없으면 키를 빼 주세요"),
@@ -187,16 +189,20 @@ def test_the_tools(domains):
     rec, score = tools["recommend"], tools["score_items"]
     basis = ["user_id", "user_items", "user_item_weights", "query_vector", "vector_model", "viewing_item"]
     assert rec.input_schema["required"] == ["domain"]
-    assert list(rec.input_schema["properties"]) == ["domain", *basis, "inputs", "n", "layout", "purpose"]
+    assert list(rec.input_schema["properties"]) == ["domain", *basis, "inputs", "n", "layout", "purpose", "explain"]
+    assert rec.input_schema["properties"]["explain"]["anyOf"][0] == {"enum": ["card", "detail"], "type": "string"}
     assert rec.input_schema["properties"]["purpose"]["enum"] == ["recommend", "similar", "raw"]
     assert rec.input_schema["properties"]["n"]["anyOf"][0] == {"maximum": 300, "minimum": 1, "type": "integer"}
     assert rec.input_schema["properties"]["layout"]["enum"] == ["list", "rows"]
     assert list(rec.output_schema["properties"]) == ["domain", "dataset", "model_version", "spec_version",
                                                      "attributes_version", "user_id", "basis", "viewing_item", "items",
-                                                     "rows", "warnings"]
+                                                     "rows", "reason_summary", "warnings"]
+    assert list(rec.output_schema["$defs"]["Item"]["properties"])[-4:] == ["reason", "reason_kind", "reason_rule",
+                                                                           "detail"]
+    assert "explain" not in rec.description and "explain" not in score.description   # the field says it, only
     assert "확률이나 평점이 아니다" in rec.description
     assert score.input_schema["required"] == ["domain", "candidates"]
-    assert list(score.input_schema["properties"]) == ["domain", "candidates", *basis, "purpose"]
+    assert list(score.input_schema["properties"]) == ["domain", "candidates", *basis, "purpose", "explain"]
     assert score.input_schema["properties"]["purpose"]["enum"] == ["recommend", "similar"]
     users = tools["similar_users"]
     assert users.input_schema["required"] == ["domain", "user_id"]
@@ -204,8 +210,10 @@ def test_the_tools(domains):
                                                      "maximum": 100, "minimum": 1, "title": "N", "type": "integer"}
     assert list(users.output_schema["properties"]) == ["domain", "dataset", "model_version", "user_id", "users"]
     assert list(score.output_schema["properties"]) == ["domain", "dataset", "model_version", "basis", "items",
-                                                       "warnings"]
-    assert list(score.output_schema["$defs"]["Score"]["properties"]) == ["item_id", "name", "score", "score01"]
+                                                       "reason_summary", "warnings"]
+    assert list(score.output_schema["$defs"]["Score"]["properties"]) == ["item_id", "name", "score", "score01",
+                                                                         "reason", "reason_kind", "reason_rule",
+                                                                         "detail"]
     assert tools["list_domains"].input_schema["properties"] == {}            # the request (ctx) is not an input
     assert all(t.annotations.read_only_hint and t.output_schema for t in tools.values())
     assert all("\n " not in t.description and t.description == t.description.strip() for t in tools.values())
@@ -597,3 +605,112 @@ def test_over_http(files, tmp_path):
         out = proc.communicate(timeout=30)[0]
     assert KEY_A not in out and KEY_B not in out                             # no key in any log line
     assert f"HTTP로 받습니다: http://127.0.0.1:{port}/mcp" in out
+
+
+# ---------------------------------------------------------------- score reasons (stage B-4)
+
+@pytest.fixture(scope="module")
+def why(files) -> dict:
+    """Domains on a bundle with explain/ and phrases/ (test_reasons.py) and the reasons template: "why" with no spec,
+    "why_full" with the full spec (rows), "why_room" with the extra items."""
+    from fake_bundle import write_extra
+    from test_reasons import TEMPLATE, write_explain, write_phrases
+    run = files / "r"
+    if not run.exists():
+        write_bundle(run / "export")
+        write_explain(run)
+        write_phrases(run)
+        (run / "t.json").write_text(json.dumps(TEMPLATE, ensure_ascii=False), encoding="utf-8")
+    if not (files / "x").exists():
+        write_extra(files / "x")
+    loaded, failures = load_domains(read_config(write_config(files, {
+        "why": {"bundle": "r/export", "reasons": "r/t.json"},
+        "why_full": {**FULL, "bundle": "r/export", "reasons": "r/t.json"},
+        "why_room": {"bundle": "r/export", "extra_items": "x", "reasons": "r/t.json"},
+        "toy": {"bundle": "b"}}), root=files))
+    assert not failures and all(loaded[d].reasons is not None for d in ("why", "why_full", "why_room"))
+    return loaded
+
+
+def test_recommend_with_reasons(why):
+    plain = call(why, "recommend", {"domain": "why", "user_id": "U0", "n": 3}).structured_content
+    assert "reason_summary" not in plain and all(set(it) == {"rank", "item_id", "name", "score", "model_score",
+                                                             "applied"} for it in plain["items"])
+    r = call(why, "recommend", {"domain": "why", "user_id": "U0", "n": 3, "explain": "card"})
+    assert not r.is_error and json.loads(r.content[0].text) == r.structured_content
+    out = r.structured_content
+    assert out["items"] == [{**it, **card} for it, card in zip(plain["items"], [
+        {"reason": "구매하신 「Item 0」처럼 A계열 카테고리의 상품이에요. 상품 정보에 따르면 A계열 상품이에요",
+         "reason_kind": "pair", "reason_rule": None},
+        {"reason": "구매하신 「Item 0」처럼 흰색 색상의 상품이에요", "reason_kind": "pair", "reason_rule": None},
+        {"reason": "구매하신 「Item 0」에 가까운 상품이에요", "reason_kind": "one", "reason_rule": None}])]
+    assert out["reason_summary"] == "이번 추천은 주로 카테고리와 색상 취향을 따라 골랐어요" and out["warnings"] == []
+    detail = call(why, "recommend", {"domain": "why", "user_id": "U0", "n": 1, "explain": "detail"}).structured_content
+    assert detail["items"][0]["detail"]["shares"]["user_own"] == -2.0
+    assert detail["items"][0]["detail"]["quote"]["en"] == "In A."
+
+
+def test_reasons_in_rows(why):
+    r = call(why, "recommend", {"domain": "why_full", "user_id": "U1", "viewing_item": "0I0", "layout": "rows",
+                                "explain": "card"}).structured_content
+    assert all(it["reason_kind"] in ("pair", "one", "two", "context") and it["reason"]
+               for row in r["rows"] for it in row["items"])
+    assert "reason_summary" in r and "items" not in r
+
+
+def test_score_items_with_reasons(why):
+    r = call(why, "score_items", {"domain": "why", "user_id": "U0", "candidates": ["0I4", "9X9", "0I1"],
+                                  "explain": "card"}).structured_content
+    assert [(it["item_id"], it["reason_kind"]) for it in r["items"]] == [("0I4", "one"), ("9X9", None), ("0I1", "pair")]
+    assert r["items"][1] == {"item_id": "9X9", "name": None, "score": None, "score01": None, "reason": None,
+                             "reason_kind": None, "reason_rule": None}
+    assert r["reason_summary"] == "이번 추천은 주로 카테고리 취향을 따라 골랐어요"
+    plain = call(why, "score_items", {"domain": "why", "user_id": "U0", "candidates": ["0I4"]}).structured_content
+    assert set(plain) == {"domain", "dataset", "model_version", "basis", "items", "warnings"}
+    assert set(plain["items"][0]) == {"item_id", "name", "score", "score01"}
+
+
+def test_the_extra_items_are_not_split(why):
+    """An extra item scored, or in the given items: only the request's context, and the detail says why."""
+    r = call(why, "score_items", {"domain": "why_room", "user_items": ["0I0"], "candidates": ["0X0", "0I1"],
+                                  "explain": "detail"}).structured_content
+    assert [it["reason_kind"] for it in r["items"]] == ["context", "pair"]
+    assert r["items"][0]["detail"] == {"split": False, "note": "사진 글로 만든 상품이라 점수를 나눌 수 없습니다"}
+    r = call(why, "score_items", {"domain": "why_room", "user_items": ["0X0", "0I0"], "candidates": ["0I1"],
+                                  "explain": "detail"}).structured_content
+    assert r["items"][0]["reason_kind"] == "context"
+    assert r["items"][0]["detail"]["note"] == "묶음에 없는 상품이 기준이라 점수를 나눌 수 없습니다"
+
+
+def test_a_domain_without_reasons(why):
+    r = call(why, "recommend", {"domain": "toy", "user_id": "U0", "n": 2, "explain": "detail"}).structured_content
+    assert all((it["reason"], it["reason_kind"], it["reason_rule"], it["detail"]) == (None,) * 4 for it in r["items"])
+    assert r["reason_summary"] is None
+    assert r["warnings"] == ["이 도메인은 추천 이유를 만들 자료가 없어 이유를 넣지 않았습니다"]
+
+
+@pytest.mark.parametrize("tool, args, message", [
+    ("recommend", {"user_id": "U0", "purpose": "raw", "explain": "card"}, "purpose recommend에서만"),
+    ("score_items", {"viewing_item": "0I0", "candidates": ["0I1"], "purpose": "similar", "explain": "card"},
+     "purpose recommend에서만"),
+    ("recommend", {"user_id": "U0", "explain": "all"}, "explain"),
+])
+def test_explain_errors(why, tool, args, message):
+    r = call(why, tool, {"domain": "why", **args})
+    assert r.is_error and message in r.content[0].text
+
+
+def test_reasons_that_do_not_load_leave_the_domain_in(files, caplog, tmp_path):
+    """No explain/ or phrases/ next to the bundle, or a template with mistakes: the domain loads without reasons and
+    the start log says why."""
+    (tmp_path / "bad.json").write_text('{"kind": ""}', encoding="utf-8")
+    loaded, failures = load_domains(read_config(write_config(files, {
+        "toy": {"bundle": "b", "reasons": "r/t.json"}, "bad": {"bundle": "r/export", "reasons": str(tmp_path / "bad.json")}}),
+        root=files))
+    assert not failures and loaded["toy"].reasons is None and loaded["bad"].reasons is None
+    assert loaded["toy"].reasons_problem == "번들 옆에 explain/ 또는 phrases/ 폴더가 없습니다"
+    assert loaded["bad"].reasons_problem.startswith("이유 틀 파일")
+    caplog.set_level(logging.INFO)
+    config = write_config(files, {"toy": {"bundle": str(files / "b"), "reasons": str(files / "r" / "t.json")}})
+    assert isinstance(mcp_server.start(["--config", str(config)]), mcp_server.MCPServer)
+    assert "추천 이유 없음" in caplog.text and "도메인 toy는 추천 이유 없이 올렸습니다" in caplog.text

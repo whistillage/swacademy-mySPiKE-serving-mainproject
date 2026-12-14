@@ -37,11 +37,10 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-
-
 from serving.explain import Explainer, ExplainError, file_hash, load_parts
 
 PAIR_SHARE, ONE_SHARE, TWO_SHARE = 0.05, 0.10, 0.15
+DETAIL_TOP = 5                        # detail: liked items, paths and attributes shown
 NAME_CHARS = 30                       # a liked item's name in a card, at most (longer: cut, "…")
 SOURCE_ORDER = ("listing", "both", "reviews", "inferred")
 TEMPLATE_KEYS = ("note", "kind", "verbs", "relations", "skip_values", "value_overrides", "summary_overrides",
@@ -66,7 +65,7 @@ def josa(word: str, with_final: str, without: str) -> str:
 class Phrases:
     aux_ko: dict                  # aux_id -> Korean name (checked ones; proper names in their spelling)
     relation_ko: dict             # relation -> (name_ko, summary_ko)
-    sentences: dict               # item row -> [(ko, aux ids, source)] of its sentences with a phrase
+    sentences: dict               # item row -> [(ko, aux ids, source, en)] of its sentences with a phrase
 
 
 def load_phrases(bundle) -> Phrases | None:
@@ -93,7 +92,7 @@ def load_phrases(bundle) -> Phrases | None:
             row = o["item"]
             if not 0 <= row < len(bundle.item_ids) or bundle.item_ids[row] != o["item_id"]:
                 raise ReasonsError(f"phrases/item_phrases.jsonl의 상품 {o['item_id']}이 번들의 {row}행이 아닙니다")
-            kept = [(s["ko"], frozenset(s["aux"]), s["source"]) for s in o["sentences"] if s["ko"]]
+            kept = [(s["ko"], frozenset(s["aux"]), s["source"], s["en"]) for s in o["sentences"] if s["ko"]]
             if kept:
                 sentences[row] = kept
     return Phrases(aux_ko, relation_ko, sentences)
@@ -182,7 +181,7 @@ class Reasons:
 
     def split(self, basis, b: int):
         """The split of item b's score for the basis, or None for a basis that is not split (module docstring)."""
-        if b >= self.n_items or basis.stand_in or basis.cosine:
+        if b >= self.n_items or basis.stand_in or basis.cosine or self.outside(basis):
             return None
         if basis.kind == "user_id" and basis.user_row is not None:
             return self.explainer.split_user(basis.user_row, b)
@@ -191,6 +190,11 @@ class Reasons:
         if basis.kind == "viewing_item" and basis.viewing is not None:
             return self.explainer.split_items([basis.viewing], None, b)
         return None
+
+    def outside(self, basis) -> bool:
+        """Whether the basis has an extra item (score_items scores them too): its vector cannot be split."""
+        return bool((basis.given.size and basis.given.max() >= self.n_items)
+                    or (basis.viewing is not None and basis.viewing >= self.n_items))
 
     def shared(self, split) -> dict:
         """Aux node t the item shares with liked items -> (summed part, edge type, the liked item with the largest
@@ -220,11 +224,12 @@ class Reasons:
             return {"kind": "two", "share": (liked[0][0] + liked[1][0]) / score, "liked": [liked[0][1], liked[1][1]]}
         return {"kind": "context"}
 
-    def sentence(self, item: int, t: int) -> str | None:
-        """The item's own phrase about aux node t: a listing one first (5.3)."""
+    def quote(self, item: int, t: int) -> tuple | None:
+        """(Korean phrase, English sentence, source) of the item's own sentence about aux node t: a listing one first
+        (5.3); None when it has none."""
         aux = self.aux_ids[t - self.n_items]
-        found = [(SOURCE_ORDER.index(src), k, ko) for k, (ko, auxs, src) in enumerate(self.phrases.sentences.get(item, []))
-                 if aux in auxs]
+        found = [(SOURCE_ORDER.index(src), k, (ko, en, src))
+                 for k, (ko, auxs, src, en) in enumerate(self.phrases.sentences.get(item, [])) if aux in auxs]
         return min(found)[2] if found else None
 
     # ------------------------------------------------------------ words
@@ -235,8 +240,8 @@ class Reasons:
         if picked["kind"] == "pair":
             value = self.template["relations"][picked["relation"]].format(value=self.value_ko(picked["aux"]))
             text = f"{verb} 「{self.item_name(picked['liked'][0])}」처럼 {value}{kind}"
-            phrase = self.sentence(item, picked["aux"])
-            return f"{text}. {phrase}" if phrase else text
+            quoted = self.quote(item, picked["aux"])
+            return f"{text}. {quoted[0]}" if quoted else text
         if picked["kind"] == "one":
             return f"{verb} 「{self.item_name(picked['liked'][0])}」에 가까운 {kind}"
         if picked["kind"] == "two":
@@ -253,9 +258,10 @@ class Reasons:
                 return rule.name, rule.reason
         return None, None
 
-    def cards(self, basis, items: list) -> tuple:
-        """The reason fields for a recommend() list (dicts with item_id and applied) and the list's summary:
-        ([{"reason", "reason_kind", "reason_rule"}], summary or None)."""
+    def cards(self, basis, items: list, detail: bool = False, summary_n: int | None = None) -> tuple:
+        """The reason fields for a list (dicts with item_id and applied) and the list's summary:
+        ([{"reason", "reason_kind", "reason_rule"} (+ "detail")], summary or None). The summary is over the first
+        summary_n items (None: all)."""
         out, picks = [], []
         for it in items:
             row = self.bundle.item_rows.get(it["item_id"], self.n_items)
@@ -266,9 +272,55 @@ class Reasons:
             rule, said = self.rule_sentence(it.get("applied", []))
             if said:
                 said = said.replace("{verb}", self.template["verbs"].get(basis.kind, "")).strip()
-            out.append({"reason": f"{said} {text}" if said else text, "reason_kind": picked["kind"],
-                        "reason_rule": rule})
-        return out, self.summary(basis, picks)
+            card = {"reason": f"{said} {text}" if said else text, "reason_kind": picked["kind"], "reason_rule": rule}
+            if detail:
+                card["detail"] = self.detail(basis, row, split, picked)
+            out.append(card)
+        return out, self.summary(basis, picks if summary_n is None else picks[:summary_n])
+
+    # ------------------------------------------------------------ the numeric detail (design 8)
+
+    def node_name(self, t: int) -> tuple:
+        """(ID, name) of KG node t: an item's, or an attribute's (its Korean name when a card could say it)."""
+        if t < self.n_items:
+            return self.bundle.item_ids[t], self.bundle.item_names[t]
+        aux = self.aux_ids[t - self.n_items]
+        return aux, self.value_ko(t) or self.bundle.auxs[aux][0]
+
+    def detail(self, basis, row: int, split, picked: dict) -> dict:
+        """The numbers behind a card: the score's groups (design 2.3) as shares, the liked items and the paths with
+        the largest parts, the shared attributes a pair is picked from (share, weight; the weighted order is the
+        pick's), the quoted sentence. A basis or item that is not split: the reason why, only."""
+        if split is None:
+            why = ("사진 벡터 기준이라" if basis.kind == "query_vector" else
+                   "사진 글로 만든 상품이라" if row >= self.n_items else
+                   "묶음에 없는 상품이 기준이라" if basis.stand_in or self.outside(basis) else "이 기준은")
+            return {"split": False, "note": f"{why} 점수를 나눌 수 없습니다"}
+        score = split.score
+        if basis.kind == "user_id":
+            groups = self.explainer.groups(row, user=basis.user_row)
+        elif basis.kind == "user_items":
+            groups = self.explainer.groups(row, rows=basis.given, weights=basis.given_weights)
+        else:
+            groups = self.explainer.groups(row, rows=[basis.viewing])
+        share = (lambda v: round(v / score, 6)) if score else (lambda v: 0.0)
+        liked = sorted(split.liked().items(), key=lambda x: (-x[1], x[0]))[:DETAIL_TOP]
+        paths = sorted(split.paths.items(), key=lambda x: (-x[1], x[0]))[:DETAIL_TOP]
+        weighted = sorted(((total / score if score else 0.0, t, self.relation_of(r))
+                           for t, (total, r, _) in self.shared(split).items()),
+                          key=lambda x: (-x[0] * self.weight(x[1], x[2]), x[1]))[:DETAIL_TOP]
+        quoted = self.quote(row, picked["aux"]) if picked["kind"] == "pair" else None
+        return {
+            "split": True, "score": round(score, 6),
+            "shares": {k: share(v) for k, v in groups.items()},
+            "liked": [{"item_id": self.bundle.item_ids[j], "name": self.bundle.item_names[j], "share": share(v)}
+                      for j, v in liked],
+            "paths": [{"liked_id": self.bundle.item_ids[j], "via_id": self.node_name(t)[0],
+                       "via": self.node_name(t)[1], "relation": self.relation_of(r), "share": share(v)}
+                      for (j, t, r), v in paths],
+            "attributes": [{"value_id": self.node_name(t)[0], "value": self.node_name(t)[1], "relation": rel,
+                            "share": round(s, 6), "weight": round(self.weight(t, rel), 6)} for s, t, rel in weighted],
+            "quote": None if quoted is None else {"ko": quoted[0], "en": quoted[1], "source": quoted[2]}}
 
     def summary(self, basis, picks: list) -> str | None:
         by_relation = {}
@@ -297,7 +349,3 @@ class Reasons:
             names = ", ".join(f"「{self.item_name(j)}」" for j in top)
             return f"{self.template['verbs'].get(basis.kind, '')} {names} 중심으로 골랐어요".strip()
         return None
-
-
-
-
