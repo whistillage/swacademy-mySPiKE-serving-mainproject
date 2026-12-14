@@ -1,0 +1,27 @@
+{
+  "note": "카드 이유의 틀 (「SPiKE 추천 이유 설명 설계서」 5.1). kind = 문장 끝, verbs = 기준마다 좋아한·고른 상품 앞의 말, relations = 관계마다 속성 값을 넣는 말 ({value} = 한국어 이름, 끝에 띄어쓰기), skip_values = 이유로 쓰지 않는 값, value_overrides = 속성 이름을 손으로 고친 것, summary_overrides = 목록 요약에 쓰는 관계 말을 손으로 고친 것",
+  "kind": "만화예요",
+  "verbs": {
+    "user_id": "보신",
+    "user_items": "고르신",
+    "viewing_item": "보고 계신"
+  },
+  "relations": {
+    "artist": "{value} 작가가 그린 ",
+    "author": "{value} 작가가 쓴 ",
+    "audience": "{value} 독자를 위한 ",
+    "genre": "{value} 장르의 ",
+    "publisher": "{value} 출판사의 ",
+    "style": "{value} 계열의 ",
+    "theme": "{value} 주제의 ",
+    "form": "{value} 형식의 ",
+    "translator": "{value} 번역가가 옮긴 ",
+    "colorist": "{value} 채색가가 칠한 ",
+    "letterer": "{value} 식자 담당의 ",
+    "franchise": "{value} 시리즈의 ",
+    "editor": "{value} 편집자가 만든 "
+  },
+  "skip_values": [
+    "person_5481957"
+  ]
+}

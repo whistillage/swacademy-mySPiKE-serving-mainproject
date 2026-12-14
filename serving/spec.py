@@ -12,6 +12,10 @@ rows (optional) allows the rows layout (4.8): {"relation": an item -> value rela
 Options of a rule (6.2): link (⑤: relation, from, mode, direction), input and map (⑥, ⑤ from request, except
 request), scale, query_scale and skip_items (boost, penalize), except (compare_to fixed), fill and except_ratio
 (limit).
+Score reasons (stage B-3, 「SPiKE 추천 이유 설명 설계서」 4.3, 5.1): reason_weights (optional, top level) = relation ->
+a number > 0 that multiplies the relation's weight when a reason is picked (the order only, never the shares); a
+boost, keep or front rule may have reason, the sentence a card shows for the items it placed (at most MAX_REASON
+characters).
 
 load_spec() looks for every mistake before refusing: SpecError lists them all, each with its rule number and key.
 """
@@ -28,11 +32,13 @@ from serving.rules import (ACTIONS, COMPARE_TO, DEFAULT_LEVELS, DIRECTIONS, EXCE
                            SCALES, Attributes)
 
 MAX_LIST = 100
-TOP_KEYS = ("version", "source", "list_length", "exclude_purchased", "levels", "rows", "rules")
+TOP_KEYS = ("version", "source", "list_length", "exclude_purchased", "levels", "rows", "rules", "reason_weights")
 ROWS_KEYS = ("relation", "size", "max_rows")
 TOP_REQUIRED = ("version", "list_length", "rules")
 RULE_KEYS = ("name", "relation", "compare_to", "values", "link", "input", "map", "action", "level", "max",
-             "if_missing", "scale", "query_scale", "skip_items", "except", "fill", "except_ratio")
+             "if_missing", "scale", "query_scale", "skip_items", "except", "fill", "except_ratio", "reason")
+MAX_REASON = 80                  # a rule's reason sentence, in characters
+PLACING = ("boost", "keep", "front")   # the actions whose rules place items (rule reasons)
 RULE_REQUIRED = ("name", "relation", "compare_to", "action")
 LINK_KEYS = ("relation", "from", "mode", "direction")
 LINK_REQUIRED = ("relation", "from", "mode")
@@ -74,6 +80,7 @@ class Rule:
     mapping: dict | None = None      # map: input value -> aux indexes
     query_scale: float | None = None    # boost, penalize: x the degree for a photo vector request
     skip: tuple | None = None        # skip_items: (relation, aux indexes): items the rule does not touch
+    reason: str | None = None        # boost, keep, front: the card's sentence for the items it placed
 
     def summary(self) -> str:
         """e.g. "in_category, linked, keep; link pairs_with from viewing pair forward" (the options after ";")."""
@@ -120,6 +127,7 @@ class Spec:
     sha256: str | None = None        # of the spec file
     levels: dict = field(default_factory=lambda: dict(DEFAULT_LEVELS))   # level -> x the score spread
     rows: Rows | None = None         # the rows layout, if the spec allows it
+    reason_weights: dict = field(default_factory=dict)   # relation -> x its weight when a reason is picked
 
     @property
     def inputs(self) -> list:
@@ -235,6 +243,11 @@ def check_rule(k: int, r, attrs: Attributes, names: set, problems: list) -> Rule
             bad(key, f"빠진 키입니다 (compare_to {compare}, {why}에 필요)")
         elif not need and key in r:
             bad(key, f"이 규칙(compare_to {compare}, action {action})에는 쓰지 않는 키입니다")
+    reason = r.get("reason")
+    if "reason" in r and action in ACTIONS and action not in PLACING:
+        bad("reason", f"상품을 올리거나 남기는 규칙({', '.join(PLACING)})에만 씁니다 (action {action})")
+    elif "reason" in r and not (text(reason) and len(reason) <= MAX_REASON):
+        bad("reason", f"비어 있지 않은 {MAX_REASON}자 이하의 문자열이어야 합니다")
     for key, allowed in optional.items():
         if key in r and not allowed:
             bad(key, f"이 규칙(compare_to {compare}, action {action})에는 쓰지 않는 키입니다")
@@ -308,7 +321,7 @@ def check_rule(k: int, r, attrs: Attributes, names: set, problems: list) -> Rule
     return Rule(name, relation, compare, action, tuple(sorted(set(resolved))), r.get("level"), r.get("max"),
                 r.get("if_missing", "skip"), checked_link, r.get("scale"), tuple(excepts), r.get("fill"),
                 None if ratio is None else float(ratio), r.get("input"), mapping,
-                None if scale is None else float(scale), skip)
+                None if scale is None else float(scale), skip, r.get("reason"))
 
 
 def check_levels(data, problems: list) -> dict:
@@ -373,9 +386,19 @@ def check_spec(data, attrs: Attributes) -> Spec:
         rules = []
     names = set()
     checked = [check_rule(k, r, attrs, names, problems) for k, r in enumerate(rules, 1)]
+    weights = data.get("reason_weights", {})
+    if not isinstance(weights, dict):
+        problems.append("reason_weights: 관계 이름 -> 0보다 큰 수의 객체여야 합니다")
+        weights = {}
+    for relation, w in weights.items():
+        if not one_of(relation, attrs.relations):
+            problems.append(f"reason_weights.{relation}: 이 도메인의 상품 속성 관계가 아닙니다")
+        if not (isinstance(w, (int, float)) and not isinstance(w, bool) and math.isfinite(w) and w > 0):
+            problems.append(f"reason_weights.{relation}: 0보다 큰 수여야 합니다 ({w!r})")
     if problems:
         raise SpecError(problems)
-    return Spec(version, source, length, exclude, tuple(checked), levels=levels, rows=rows)
+    return Spec(version, source, length, exclude, tuple(checked), levels=levels, rows=rows,
+                reason_weights={k: float(v) for k, v in weights.items()})
 
 
 def load_spec(path, attrs: Attributes) -> Spec:

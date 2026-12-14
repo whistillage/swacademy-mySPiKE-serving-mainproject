@@ -55,6 +55,9 @@ class Basis:
     inputs: dict = field(default_factory=dict)   # name -> values (strings)
     cosine: bool = False         # similar: scores are cosines (unit item vectors · vector)
     dropped: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))   # similar: the given items
+    user_row: int | None = None  # user_id: the user's row (score reasons split by it)
+    given: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))     # user_items: their rows
+    given_weights: np.ndarray | None = None      # user_items: their weights (None: equal)
 
     @property
     def spread_kind(self) -> str:
@@ -221,4 +224,5 @@ def basis_of(bundle, attributes=None, user_id=None, user_items=None, user_item_w
         raise RequestError("기준이 없습니다: user_id, user_items, query_vector, viewing_item 중 하나는 있어야 합니다")
     stand_in = kind == "viewing_item" and outside is not None
     return Basis(kind, vector, bought.astype(np.int64), viewing, tuple(warnings), viewing_item, outside, stand_in,
-                 given)
+                 given, user_row=row, given=items if kind == "user_items" else np.zeros(0, dtype=np.int64),
+                 given_weights=weights if kind == "user_items" else None)

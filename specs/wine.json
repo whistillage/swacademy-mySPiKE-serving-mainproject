@@ -3,6 +3,8 @@
   "source": "추천_후처리_요구사항_wine.xlsx (회신) (하네스 설계서 6.6절)",
   "list_length": 5,
   "exclude_purchased": true,
+  "reason_weights": {"wn:madeFromGrape": 1.5, "wn:producedInRegion": 1.5, "wn:hasStyle": 1.5, "wn:hasAcidity": 0.5,
+                     "wn:hasBody": 0.5, "wn:pairsWithFood": 0.5},
   "rules": [
     {"name": "같은 주 품종 2개까지", "relation": "primary_grape", "compare_to": "list", "action": "limit", "max": 2},
     {"name": "같은 국가 3개까지", "relation": "wn:producedInCountry", "compare_to": "list", "action": "limit",

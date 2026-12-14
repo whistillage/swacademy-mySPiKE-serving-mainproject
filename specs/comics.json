@@ -4,8 +4,8 @@
   "list_length": 20,
   "exclude_purchased": true,
   "rules": [
-    {"name": "좋아한 작가 올리기", "relation": "author", "compare_to": "purchased", "action": "boost", "level": "weak"},
-    {"name": "좋아한 그림 작가 올리기", "relation": "artist", "compare_to": "purchased", "action": "boost",
+    {"name": "좋아한 작가 올리기", "reason": "{verb} 만화의 작가가 쓴 작품이라 앞에 두었어요.", "relation": "author", "compare_to": "purchased", "action": "boost", "level": "weak"},
+    {"name": "좋아한 그림 작가 올리기", "reason": "{verb} 만화의 그림 작가가 그린 작품이라 앞에 두었어요.", "relation": "artist", "compare_to": "purchased", "action": "boost",
      "level": "weak"},
     {"name": "본 만화와 같은 작품 빼기", "relation": "title_group", "compare_to": "purchased", "action": "exclude"},
     {"name": "보고 있는 만화와 같은 작품 빼기", "relation": "title_group", "compare_to": "viewing",

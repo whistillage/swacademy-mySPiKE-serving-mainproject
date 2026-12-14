@@ -1,0 +1,31 @@
+{
+  "note": "카드 이유의 틀 (「SPiKE 추천 이유 설명 설계서」 5.1). kind = 문장 끝, verbs = 기준마다 좋아한·고른 상품 앞의 말, relations = 관계마다 속성 값을 넣는 말 ({value} = 한국어 이름, 끝에 띄어쓰기), skip_values = 이유로 쓰지 않는 값, value_overrides = 속성 이름을 손으로 고친 것, summary_overrides = 목록 요약에 쓰는 관계 말을 손으로 고친 것",
+  "kind": "제품이에요",
+  "verbs": {
+    "user_id": "구매하신",
+    "user_items": "드시는",
+    "viewing_item": "보고 계신"
+  },
+  "relations": {
+    "contains_ingredient": "{value} 성분이 든 ",
+    "has_category_form": "{value} 형태의 ",
+    "has_main_ingredient": "주성분이 {value}인 ",
+    "in_category": "{value} 분류의 ",
+    "intended_for": "{value} 대상의 ",
+    "has_brand_form": "{value} 라인의 ",
+    "has_form": "{value} 제형의 ",
+    "in_product_line": "{value} 라인의 ",
+    "made_by_brand": "{value} 브랜드의 ",
+    "claims_benefit": "{value}용으로 나온 ",
+    "has_kr_function": "{value} 기능성 원료가 든 ",
+    "in_product_family": "{value} 제품군의 ",
+    "has_diet_attribute": "{value} "
+  },
+  "value_overrides": {
+    "diet:dairy_free": "유제품 무첨가",
+    "diet:soy_free": "대두 무첨가"
+  },
+  "summary_overrides": {
+    "claims_benefit": "목적"
+  }
+}
