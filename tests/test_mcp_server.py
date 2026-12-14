@@ -91,9 +91,32 @@ def test_the_config_keys_reach_the_harness(domains, files):
     assert full.spreads["photo"] == 2.0 and full.photo_spread_given and full.spec.rows.relation == "in_category"
 
 
-def test_the_repository_config():
-    """Paths start at the repository root, where mcp_server.py is; the five domains, each with its spec and
-    attribute file (in this repository), the interior ones with their row order file."""
+def test_data_paths_start_at_the_data_root(tmp_path, monkeypatch):
+    """10-4: bundle and extra_items start at the data root ($SPIKE_DATA_ROOT, else data_root, else the repository);
+    the files in the repository (spec, attributes, row_order, reasons) start at the repository."""
+    monkeypatch.delenv("SPIKE_DATA_ROOT", raising=False)
+    path = tmp_path / "serve.json"
+
+    def entry(config):
+        path.write_text(json.dumps(config), encoding="utf-8")
+        [e] = read_config(path, root=tmp_path)
+        return e
+
+    toy = {"toy": {"bundle": "b", "spec": "s.json", "reasons": "r.json", "extra_items": "x"}}
+    e = entry({"data_root": "../data", "domains": toy})
+    assert (e.bundle, e.extra_items) == (tmp_path / "../data/b", tmp_path / "../data/x")
+    assert (e.spec, e.reasons) == (tmp_path / "s.json", tmp_path / "r.json")
+    assert entry({"domains": toy}).bundle == tmp_path / "b"                    # no data_root: the repository
+    monkeypatch.setenv("SPIKE_DATA_ROOT", "/data")
+    e = entry({"data_root": "../data", "domains": toy})
+    assert (e.bundle, e.extra_items, e.spec) == (Path("/data/b"), Path("/data/x"), tmp_path / "s.json")
+
+
+def test_the_repository_config(monkeypatch):
+    """Repository files start at the repository root, where mcp_server.py is, and the bundles at ../mySPiKE/data;
+    the five domains, each with its spec and attribute file (in this repository), the interior ones with their row
+    order file."""
+    monkeypatch.delenv("SPIKE_DATA_ROOT", raising=False)
     assert ROOT == Path(mcp_server.__file__).resolve().parent
     entries = {e.name: e for e in read_config()}
     assert sorted(entries) == ["comics", "interior_dining", "interior_room", "supplement", "wine"]
@@ -125,6 +148,9 @@ BAD = [
     ("{", "설정 파일이 올바른 JSON이 아닙니다"),
     ([], '설정은 {"domains": {...}} 꼴의 객체여야 합니다'),
     ({"domains": {"toy": {"bundle": "b"}}, "port": 1}, '설정은 {"domains": {...}} 꼴'),
+    ({"data_root": "d"}, '설정은 {"domains": {...}} 꼴'),
+    ({"data_root": 3, "domains": {"toy": {"bundle": "b"}}}, "data_root: 묶음이 있는 폴더의 경로(문자열)여야"),
+    ({"data_root": " ", "domains": {"toy": {"bundle": "b"}}}, "data_root: 묶음이 있는 폴더의 경로(문자열)여야"),
     ({"domains": {}}, "domains: 도메인이 하나 이상 있는 객체여야 합니다"),
     ({"domains": {"Toy": {"bundle": "b"}}}, "'Toy': 도메인 이름은 영어 소문자로 시작하고"),
     ({"domains": {"toy": "b"}}, "toy: 객체여야 합니다"),
