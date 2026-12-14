@@ -32,6 +32,8 @@ mySPiKE-serving/
 │   ├── make_key.py           make a site's access key into configs/keys.json
 │   ├── dialogue_test.py      real Claude dialogue tests of the agent (dialogues.py)
 │   └── make_phrases.py       Korean phrases of the score reasons, with their sources (Claude Haiku, batch)
+├── clients/spike_client.py  the sites' client (MCP + A2A, standard library only): the one original, copied as it is
+│                        into the Python sites by mySPiKE-demo/tools/sync_clients.sh (tests/test_spike_client.py)
 ├── configs/serve.json   the domains the server serves: name -> bundle folder, spec, attribute file, ...
 ├── specs/               one spec per domain (_example.json: the request form's example rules on interior dining)
 ├── attributes/          one rule-only attribute file per domain, interior row order files
