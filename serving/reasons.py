@@ -37,7 +37,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from serving.explain import Explainer, ExplainError, file_hash, load_parts
+from serving.explain import Explainer, file_hash, load_parts
 
 PAIR_SHARE, ONE_SHARE, TWO_SHARE = 0.05, 0.10, 0.15
 DETAIL_TOP = 5                        # detail: liked items, paths and attributes shown

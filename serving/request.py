@@ -49,7 +49,6 @@ class Basis:
     purchased: np.ndarray        # ①: item rows, ascending, each once
     viewing: int | None = None   # ③: the viewing item's row
     warnings: tuple = ()
-    viewing_id: str | None = None
     outside: dict | None = None  # ③ of a viewing item outside the bundle: relation -> its aux indexes
     stand_in: bool = False       # the vector is the mean standing in for a viewing item outside the bundle
     inputs: dict = field(default_factory=dict)   # name -> values (strings)
@@ -223,6 +222,6 @@ def basis_of(bundle, attributes=None, user_id=None, user_items=None, user_item_w
     else:
         raise RequestError("기준이 없습니다: user_id, user_items, query_vector, viewing_item 중 하나는 있어야 합니다")
     stand_in = kind == "viewing_item" and outside is not None
-    return Basis(kind, vector, bought.astype(np.int64), viewing, tuple(warnings), viewing_item, outside, stand_in,
+    return Basis(kind, vector, bought.astype(np.int64), viewing, tuple(warnings), outside, stand_in,
                  given, user_row=row, given=items if kind == "user_items" else np.zeros(0, dtype=np.int64),
                  given_weights=weights if kind == "user_items" else None)
