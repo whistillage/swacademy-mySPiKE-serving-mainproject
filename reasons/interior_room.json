@@ -14,5 +14,9 @@
     "made_of": "{value} 소재의 ",
     "has_finish": "{value} 마감의 ",
     "in_price_range": "{value} 가격대의 "
+  },
+  "value_overrides": {
+    "finish:Distressed": "빈티지",
+    "color:Natural_Wood": "원목"
   }
 }

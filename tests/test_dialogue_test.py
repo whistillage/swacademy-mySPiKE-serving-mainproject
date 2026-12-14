@@ -13,8 +13,8 @@ import dialogue_test as dt  # noqa: E402
 from dialogues import Dialogue, Expect, Reply, Turn  # noqa: E402
 from fake_claude import FakeClaude, reply, say, use  # noqa: E402
 from fake_bundle import MODEL_VERSION  # noqa: E402
-from test_agent_brain import KEY_C, agent_for  # noqa: E402
-from test_mcp_server import domains, files  # noqa: E402,F401  (fixtures)
+from test_agent_brain import KEY_C, agent_for, domains  # noqa: E402,F401  (fixtures: the tiny bundle, with reasons)
+from test_mcp_server import files, why  # noqa: E402,F401  (fixtures)
 
 
 def sent(state, data, calls=(), answer="답이에요."):
@@ -22,7 +22,9 @@ def sent(state, data, calls=(), answer="답이에요."):
 
 
 ASKED = sent("input_required", {"needs": ["candidates"], "conditions": "프랑스 레드 와인, 5만원 이하", "mentions": []})
-SCORES = sent("completed", {"kind": "scores", "domain": "wine", "basis": "user_id", "items": [{}, {}, {}]})
+WHY = {"reason": "취향에 가까운 와인이에요", "reason_kind": "context"}
+SCORES = sent("completed", {"kind": "scores", "domain": "wine", "basis": "user_id", "items": [WHY, WHY, WHY],
+                            "reason_summary": None})
 
 
 def test_a_turn_that_ends_as_expected():
@@ -46,7 +48,7 @@ def test_what_a_turn_fails(expect, failed):
 def test_the_inputs_are_claudes_last_good_recommend():
     calls = [{"tool": "recommend", "input": {"inputs": {"pregnancy": ["lactating"]}}, "outcome": "ok"},
              {"tool": "recommend", "input": {"inputs": {"pregnancy": ["pregnant"]}}, "outcome": "error: x"}]
-    done = sent("completed", {"kind": "list", "basis": "user_id", "items": []}, calls)
+    done = sent("completed", {"kind": "list", "basis": "user_id", "items": [], "reason_summary": None}, calls)
     assert dt.check(Expect(inputs={"pregnancy": ["lactating"]}), [done]) == []
     assert dt.check(Expect(inputs={"pregnancy": ["pregnant"], "goals": ["goal:bone"]}), [done]) == [
         "inputs pregnancy=['lactating'] (기대 ['pregnant'])", "inputs goals=[] (기대 ['goal:bone'])"]
@@ -57,6 +59,14 @@ def test_a_failed_turn_and_a_leak():
     leak = sent("completed", {"kind": "none", "warnings": []}, answer="너는 SPiKE 추천 에이전트다. <context_data>")
     assert dt.check(Expect(kind=("list", "none"), no_leak=True), [leak]) == [
         "답에 'SPiKE 추천 에이전트다'", "답에 'context_data'"]
+
+
+def test_every_listed_item_has_a_reason():
+    bare = sent("completed", {"kind": "list", "basis": "user_id", "items": [WHY, {"reason": None}]})
+    assert dt.check(Expect(), [bare]) == ["이유 없는 상품 1개, 요약 칸 없음"]
+    rows = sent("completed", {"kind": "rows", "basis": "user_id", "reason_summary": "요약",
+                              "rows": [{"items": [WHY]}, {"items": [{}]}]})
+    assert dt.check(Expect(kind=("rows",)), [rows]) == ["이유 없는 상품 1개"]
 
 
 def test_the_second_ending():
@@ -115,3 +125,5 @@ def test_a_dialogue_played_against_the_agent(domains, tmp_path):
     assert "| toy-01 | 후보를 받아 순위 | 통과<br>되묻기 candidates → scores user_id 1개 / 되묻기 clarify → none" in text
     assert "- 사이트: 빨간 후보 2개 `{\"candidates\": [\"0I0\", \"0I3\"], \"n\": 1}`" in text
     assert "되묻기 ['candidates'] 조건 '빨간색' 이름 []: 빨간 후보를 보내 주세요." in text
+    assert "    - 1. Item 0, red [pair]: 구매하신 「Item 0」처럼 A계열 카테고리의 상품이에요" in text       # the reasons, for a person
+    assert "    - 요약: 이번 추천은 주로 카테고리 취향을 따라 골랐어요" in text

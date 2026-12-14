@@ -32,12 +32,26 @@ from agent.tools import ASK, ToolInputError, ask_problem, fill
 from fake_bundle import MODEL_VERSION
 from fake_claude import FakeClaude, api_error, reply, say, text, use
 from serving.keys import Keys, SiteKey, new_key
-from test_mcp_server import domains, files  # noqa: F401  (fixtures: the tiny bundle as toy, toy_spec and full)
+from serving.config import load_domains, read_config
+from test_mcp_server import FULL, files, why, write_config  # noqa: F401  (fixtures: the tiny bundle)
 
-KEY_C, KEY_I = new_key("comics"), new_key("interior")
-KEYS = Keys([SiteKey("comics", KEY_C, ("toy",)), SiteKey("interior", KEY_I, ("toy", "full"))])
+KEY_C, KEY_I, KEY_P = new_key("comics"), new_key("interior"), new_key("plain")
+KEYS = Keys([SiteKey("comics", KEY_C, ("toy",)), SiteKey("interior", KEY_I, ("toy", "full")),
+             SiteKey("plain", KEY_P, ("plain",))])
 MCP, BASE = "http://127.0.0.1:9301", "http://127.0.0.1:9302"
 DONE, ASKED, FAILED = TaskState.TASK_STATE_COMPLETED, TaskState.TASK_STATE_INPUT_REQUIRED, TaskState.TASK_STATE_FAILED
+
+
+@pytest.fixture(scope="module")
+def domains(files, why) -> dict:
+    """The tiny bundle with its score reasons (test_reasons.py) as toy and full (the full spec), and without them as
+    plain."""
+    loaded, failures = load_domains(read_config(write_config(files, {
+        "toy": {"bundle": "r/export", "reasons": "r/t.json"},
+        "full": {**FULL, "bundle": "r/export", "reasons": "r/t.json"},
+        "plain": {"bundle": "b"}}), root=files))
+    assert not failures and loaded["toy"].reasons is not None and loaded["plain"].reasons is None
+    return loaded
 
 
 # ---------------------------------------------------------------- a site talking to the agent
@@ -131,21 +145,25 @@ def test_a_list_for_the_viewing_item(domains):
     fake = FakeClaude(first, last)
     [task], conversations = talk(domains, fake, msg("이거랑 비슷한 거", {"viewing_item": "0I3"}))
     assert task.status.state == DONE
+    near = "보고 계신 「Item 3」에 가까운 상품이에요"                      # the harness's reasons, copied by code
     assert answer(task) == ("보고 계신 상품과 가까운 「Item 4」예요.", {
         "kind": "list", "domain": "toy", "dataset": "toy_v1", "model_version": MODEL_VERSION, "spec_version": "none",
-        "basis": "viewing_item", "warnings": [],
-        "items": [{"rank": 1, "item_id": "0I4", "name": "Item 4", "applied": []},
-                  {"rank": 2, "item_id": "0I1", "name": "Item 1", "applied": []}]})
+        "basis": "viewing_item", "reason_summary": "보고 계신 「Item 3」 중심으로 골랐어요", "warnings": [],
+        "items": [{"rank": 1, "item_id": "0I4", "name": "Item 4", "applied": [], "reason": near, "reason_kind": "one"},
+                  {"rank": 2, "item_id": "0I1", "name": "Item 1", "applied": [], "reason": near,
+                   "reason_kind": "one"}]})
     c0, c1 = fake.calls
     assert c0["messages"] == [{"role": "user", "content": [{"type": "text", "text": (
         '<customer_message>\n이거랑 비슷한 거\n</customer_message>\n<context_data>\nviewing_item: "0I3"\n'
         'domain: "toy"\n</context_data>')}]}]
-    # Claude's tool call and its thinking go back as they came; the result is short: no scores, no rules
+    # Claude's tool call and its thinking go back as they came; the result is short: no scores, no rules, the reasons
     assert c1["messages"][:2] == [*c0["messages"], assistant(first)] and first.content[0].type == "thinking"
     [result] = c1["messages"][2]["content"]
     assert result["tool_use_id"] == first.content[1].id and "is_error" not in result
-    assert json.loads(result["content"]) == {"kind": "list", "domain": "toy", "basis": "viewing_item", "items": [
-        {"rank": 1, "name": "Item 4", "item_id": "0I4"}, {"rank": 2, "name": "Item 1", "item_id": "0I1"}]}
+    assert json.loads(result["content"]) == {
+        "kind": "list", "domain": "toy", "basis": "viewing_item", "reason_summary": "보고 계신 「Item 3」 중심으로 골랐어요",
+        "items": [{"rank": 1, "name": "Item 4", "item_id": "0I4", "reason": near},
+                  {"rank": 2, "name": "Item 1", "item_id": "0I1", "reason": near}]}
     conv = only(conversations)
     assert conv.messages == [*c1["messages"], assistant(last)] and conv.owed == [] and conv.brain_turns == 1
 
@@ -204,7 +222,9 @@ def test_ask_for_candidates_then_rank_them(domains):
                              {"needs": ["candidates"], "conditions": "3만원 이하", "mentions": []})
     assert answer(second)[1] == {
         "kind": "scores", "domain": "toy", "dataset": "toy_v1", "model_version": MODEL_VERSION, "basis": "user_id",
-        "items": [{"rank": 1, "item_id": "0I0", "name": "Item 0, red", "score01": 1.0}],      # n 1, the site's
+        "items": [{"rank": 1, "item_id": "0I0", "name": "Item 0, red", "score01": 1.0,      # n 1, the site's
+                   "reason": "구매하신 「Item 0」처럼 A계열 카테고리의 상품이에요", "reason_kind": "pair"}],
+        "reason_summary": "이번 추천은 주로 카테고리 취향을 따라 골랐어요",
         "warnings": ["묶음에 없는 후보라 점수가 없습니다 (1개): 9X9"]}
     # the site's answer is the ask's result, in the same exchange
     c0, c1, _ = fake.calls
@@ -362,14 +382,14 @@ DATA = {"user_items": ["a", "b"], "user_item_weights": [5.0, 3.0], "candidates":
 def test_fill():
     assert fill("recommend", {"domain": "toy", "user_items": "@user_items"}, DATA, ("toy", "full")) == (
         {"domain": "toy", "user_items": ["a", "b"], "user_item_weights": [5.0, 3.0], "n": 4,
-         "inputs": {"tone": ["warm"], "category": ["A"]}}, None)
+         "inputs": {"tone": ["warm"], "category": ["A"]}, "explain": "card"}, None)       # the reasons, always
     # Claude's inputs and n win; the vector brings its model (Claude's is dropped); one domain needs no name
     assert fill("recommend", {"query_vector": "@query_vector", "inputs": {"tone": ["plain"]}, "n": 2, "vector_model": "x"},
                 DATA, ("full",)) == ({"domain": "full", "query_vector": [0.0, 3.0], "vector_model": "m1", "n": 2,
-                                      "inputs": {"tone": ["plain"], "category": ["A"]}}, None)
+                                      "inputs": {"tone": ["plain"], "category": ["A"]}, "explain": "card"}, None)
     # score_items: n is the answer's (the agent's), not the server's
     assert fill("score_items", {"domain": "toy", "candidates": "@candidates", "viewing_item": "x"}, DATA, ("toy",)) == (
-        {"domain": "toy", "candidates": ["c1", "c2"], "viewing_item": "x"}, 4)
+        {"domain": "toy", "candidates": ["c1", "c2"], "viewing_item": "x", "explain": "card"}, 4)
     assert fill("score_items", {"domain": "toy", "candidates": "@candidates", "n": 2}, {"candidates": ["c"]},
                 ("toy",))[1] == 2
     assert fill("score_items", {"domain": "toy", "candidates": "@candidates"}, {"candidates": ["c"]}, ("toy",))[1] is None
@@ -479,8 +499,10 @@ def test_scores_in_order():
                                {"item_id": "b", "name": "B", "score": 2.0, "score01": 1.0},
                                {"item_id": "c", "name": "C", "score": 1.0, "score01": 0.5}]}, 2)
     assert r.data == {"kind": "scores", "domain": "toy", "dataset": "d", "model_version": "m", "basis": "user_id",
-                      "items": [{"rank": 1, "item_id": "b", "name": "B", "score01": 1.0},
-                                {"rank": 2, "item_id": "a", "name": "A", "score01": 0.5}], "warnings": ["w"]}
+                      "items": [{"rank": 1, "item_id": "b", "name": "B", "score01": 1.0, "reason": None,
+                                 "reason_kind": None},
+                                {"rank": 2, "item_id": "a", "name": "A", "score01": 0.5, "reason": None,
+                                 "reason_kind": None}], "reason_summary": None, "warnings": ["w"]}
     assert r.names == ("B", "A")
 
 
@@ -611,3 +633,72 @@ def test_the_log_has_no_words_or_values(domains, caplog):
     talk(domains, fake, msg("비밀 이야기", {"user_id": "U_SECRET", "user_items": ["s_hidden"]}))
     assert all(s not in caplog.text for s in ("U_SECRET", "s_hidden", "비밀", KEY_C))
     assert "참고 데이터 user_id,user_items:1" in caplog.text
+
+
+# ---------------------------------------------------------------- score reasons (stage B-5)
+
+def test_the_reasons_reach_the_site_and_claude(domains):
+    """Claude reads each item's reason and the summary; the data part carries them; a liked item named in a reason
+    may be put in 「」."""
+    fake = FakeClaude(reply(use("recommend", domain="toy", user_id="U0", n=2)),
+                      say("구매하신 「Item 0」처럼 같은 카테고리의 「Item 1」을 골랐어요."))
+    [task], _ = talk(domains, fake, msg("추천해 줘", {"user_id": "U0"}))
+    words, data = answer(task)
+    assert words == "구매하신 「Item 0」처럼 같은 카테고리의 「Item 1」을 골랐어요."          # not replaced
+    assert [(it["item_id"], it["reason_kind"]) for it in data["items"]] == [("0I1", "pair"), ("0I2", "pair")]
+    assert data["items"][0]["reason"] == "구매하신 「Item 0」처럼 A계열 카테고리의 상품이에요. 상품 정보에 따르면 A계열 상품이에요"
+    assert data["reason_summary"] == "이번 추천은 주로 카테고리와 색상 취향을 따라 골랐어요"
+    seen = json.loads(fake.calls[1]["messages"][-1]["content"][0]["content"])
+    assert seen["reason_summary"] == data["reason_summary"]
+    assert [it["reason"] for it in seen["items"]] == [it["reason"] for it in data["items"]]
+    assert all("explain" not in t.get("input_schema", {}).get("properties", {}) for t in fake.calls[0]["tools"])
+    [system] = fake.calls[0]["system"]
+    assert "이유를 지어내지 않는다" in system["text"] and "추천 이유(reason)" in system["text"]
+
+
+def test_rows_carry_reasons(domains):
+    fake = FakeClaude(reply(use("recommend", domain="full", user_id="U1", viewing_item="0I0", layout="rows")),
+                      say("종류별로 나눴어요."))
+    [task], _ = talk(domains, fake, msg("종류별로", {"user_id": "U1"}), key=KEY_I)
+    _, data = answer(task)
+    assert data["kind"] == "rows" and "reason_summary" in data
+    assert all(it["reason"] and it["reason_kind"] for r in data["rows"] for it in r["items"])
+    seen = json.loads(fake.calls[1]["messages"][-1]["content"][0]["content"])
+    assert all("reason" in it for r in seen["rows"] for it in r["items"])
+
+
+def test_a_domain_without_reasons(domains):
+    """The answer is the same list; the reason fields are null and the server's warning says why."""
+    fake = FakeClaude(reply(use("recommend", domain="plain", user_id="U0", n=2)), say("좋아하신 상품들과 비슷한 상품이에요."))
+    [task], _ = talk(domains, fake, msg("추천", {"user_id": "U0"}), key=KEY_P)
+    _, data = answer(task)
+    assert [it["item_id"] for it in data["items"]] == ["0I1", "0I2"]
+    assert all(it["reason"] is None and it["reason_kind"] is None for it in data["items"])
+    assert data["reason_summary"] is None
+    assert data["warnings"] == ["이 도메인은 추천 이유를 만들 자료가 없어 이유를 넣지 않았습니다"]
+    seen = json.loads(fake.calls[1]["messages"][-1]["content"][0]["content"])
+    assert "reason_summary" not in seen and all("reason" not in it for it in seen["items"])
+
+
+def test_names_quoted_in_reasons_pass_the_check():
+    r = from_recommend({"domain": "toy", "dataset": "d", "model_version": "m", "spec_version": "1",
+                        "basis": "user_id", "warnings": [], "reason_summary": "구매하신 「B」 중심으로 골랐어요",
+                        "items": [{"rank": 1, "item_id": "a", "name": "A", "applied": [],
+                                   "reason": "구매하신 「C…」에 가까운 상품이에요", "reason_kind": "one"}]})
+    assert r.quoted == ("B", "C…")
+    assert check_text("「C…」와 비슷한 「A」예요.", r) == ("「C…」와 비슷한 「A」예요.", False)
+    assert check_text("「B」 같은 「A」예요.", r)[1] is False
+    assert check_text("「D」 같은 「A」예요.", r) == ("추천 목록이에요: 1. 「A」", True)        # D is nowhere
+
+
+def test_a_names_head_passes_the_check():
+    """The reasons cut liked items' names before ", a …"; Claude cuts the results' names the same way."""
+    r = from_recommend({"domain": "wine", "dataset": "d", "model_version": "m", "spec_version": "1",
+                        "basis": "user_id", "warnings": [], "reason_summary": None, "items": [
+                            {"rank": 1, "item_id": "a", "name": "Barolo by X, a red wine from Barolo, Italy",
+                             "applied": [], "reason": None, "reason_kind": None},
+                            {"rank": 2, "item_id": "b", "name": "The Complete Maus (Maus, #1-2)", "applied": [],
+                             "reason": None, "reason_kind": None}]})
+    assert check_text("「Barolo by X」와 「The Complete Maus」예요.", r)[1] is False
+    assert check_text("「Barolo」예요.", r)[1] is True                     # not a head: the name goes on with " by"
+    assert check_text("「Barolo by X, a red」예요.", r)[1] is True

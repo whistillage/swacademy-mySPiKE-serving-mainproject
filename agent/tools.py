@@ -10,6 +10,8 @@ comes back to Claude as a tool error, and the server is not called.
 
 score_items gets an agent-only n: how many of the best candidates the answer keeps (the site's n, else the domain's
 list length).
+
+Both always ask for the score reasons (explain "card", stage B-5): the code fills it in, Claude does not see it.
 """
 
 import copy
@@ -21,6 +23,7 @@ FILLED = ("vector_model",)                  # the code adds it, Claude does not 
 HIDDEN = ("purpose", "explain")             # MCP inputs Claude does not write: purpose is for the sites' pages
                                             # (9-8); explain the agent's code fills in (stage B-5)
 NEEDS = ("user_items", "candidates", "domain", "clarify")
+EXPLAIN = "card"                            # the score reasons the answer carries (reasons design 6.2)
 
 NOTES = {
     "recommend": "\n\n(에이전트 안내) 도메인 정보는 시스템 프롬프트에 있다. user_items, user_item_weights, query_vector는 "
@@ -81,6 +84,7 @@ def fill(name: str, given: dict, data: dict, domains: tuple) -> tuple[dict, int 
     """The server's arguments for Claude's call, and (score_items) how many candidates the answer keeps (None: the
     domain's default). Raises ToolInputError."""
     args = {k: v for k, v in given.items() if k not in FILLED + HIDDEN}
+    args["explain"] = EXPLAIN
     keep = args.pop("n", None) if name == "score_items" else None
     if "domain" not in args and len(domains) == 1:
         args["domain"] = domains[0]

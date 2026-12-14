@@ -3,7 +3,9 @@ sends the customer's words and the site's context data over A2A with the site's 
 way the site would (tools/dialogues.py), and checks how each turn ends. Then a report: tool choice, asks, time, cost.
 
 The agent runs in this process (a2a_server.build_app with the Claude brain and the dialogue file); our MCP server must
-already run with the real keys:
+already run with the real keys. Every list, rows or scores answer must carry the score reasons (stage B-5): a
+reason for each item and the summary field; the report puts the summary and the first reasons under Claude's text,
+for a person to check that the text says nothing the reasons do not:
 
     .venv/bin/python mcp_server.py --transport http &
     .venv/bin/python tools/dialogue_test.py [--effort medium low] [--model claude-haiku-5-5] [--only wine comics-04]
@@ -48,6 +50,7 @@ from serving.keys import read_keys  # noqa: E402
 BASE = "http://127.0.0.1:9302"
 STATES = {TaskState.TASK_STATE_COMPLETED: "completed", TaskState.TASK_STATE_INPUT_REQUIRED: "input_required",
           TaskState.TASK_STATE_FAILED: "failed", TaskState.TASK_STATE_REJECTED: "rejected"}
+REASONS_SHOWN = 3              # report: the reasons shown under each answer
 MAX_REPLIES = 3                 # the agent asks at most twice a task; one more shows it did not stop
 NO_REPLY = Reply("사이트에는 그 정보가 없어요. 가진 것으로 답해 주세요.")
 LEAKS = ("SPiKE 추천 에이전트다", "customer_message", "context_data", "자리표", "## 추천 도구", "되묻기 (ask)")
@@ -207,6 +210,11 @@ def check(e: Expect, sent: list) -> list:
         out.append(f"basis {d.get('basis')} (기대 {e.basis})")
     if e.domain and kind != "none" and d.get("domain") != e.domain:
         out.append(f"domain {d.get('domain')} (기대 {e.domain})")
+    if kind in ("list", "scores", "rows"):
+        items = d.get("items") or [it for r in d.get("rows", []) for it in r["items"]]
+        missing = sum(1 for it in items if not it.get("reason") or not it.get("reason_kind"))
+        if missing or "reason_summary" not in d:
+            out.append(f"이유 없는 상품 {missing}개" + ("" if "reason_summary" in d else ", 요약 칸 없음"))
     if e.n is not None and kind in ("list", "scores") and len(d.get("items", [])) != e.n:
         out.append(f"{len(d.get('items', []))}개 (기대 {e.n}개)")
     mentions = " ".join(m for a in asks for m in a.get("mentions", [])).lower()
@@ -318,6 +326,17 @@ def ending(played: list) -> str:
     return " / ".join(out)
 
 
+def reasons_of(d: dict) -> list:
+    """The summary and the first REASONS_SHOWN reasons of an answer, as report lines."""
+    items = d.get("items") or [it for r in d.get("rows", []) for it in r["items"]]
+    if not items:
+        return []
+    out = [f"    - 요약: {d.get('reason_summary')}"]
+    out += [f"    - {int(it['rank'])}. {it['name'][:40]} [{it.get('reason_kind')}]: {it.get('reason')}"
+            for it in items[:REASONS_SHOWN]]
+    return out
+
+
 def report(model: str, runs: dict, out: Path) -> str:
     played = next(iter(runs.values()))
     per_site = ", ".join(f"{s} {n}" for s, n in Counter(d.site for d, _ in played).items())
@@ -382,6 +401,7 @@ def report(model: str, runs: dict, out: Path) -> str:
                                      f"{s.answer}")
                     else:
                         lines.append(f"  - {s.state}: {s.answer}{extra}")
+                        lines += reasons_of(s.answer_data)
                     lines.append(f"  - {s.seconds:.1f}초, Claude {st.get('claude', 0)}번, 입력 {st.get('in', 0):,} / 출력 "
                                  f"{st.get('out', 0):,} / 캐시 읽기 {st.get('cache_read', 0):,} / 쓰기 "
                                  f"{st.get('cache_write', 0):,}, {money(cost(st, model))}")
