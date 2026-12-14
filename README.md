@@ -28,7 +28,8 @@ mySPiKE-serving/
 │   ├── build_attributes.py   build a domain's rule-only attribute file (and interior's row order file)
 │   ├── make_extra_items.py   interior's extra items folder, from the site's file
 │   ├── make_key.py           make a site's access key into configs/keys.json
-│   └── dialogue_test.py      real Claude dialogue tests of the agent (dialogues.py)
+│   ├── dialogue_test.py      real Claude dialogue tests of the agent (dialogues.py)
+│   └── make_phrases.py       Korean phrases of the score reasons, with their sources (Claude Haiku, batch)
 ├── configs/serve.json   the domains the server serves: name -> bundle folder, spec, attribute file, ...
 ├── specs/               one spec per domain (_example.json: the request form's example rules on interior dining)
 ├── attributes/          one rule-only attribute file per domain, interior row order files
@@ -137,6 +138,17 @@ python tools/dialogue_test.py -h                        # 실제 Claude 대화 �
 ```
 
 에이전트 카드는 `http://<호스트>:9302/.well-known/agent-card.json`. 요청·응답은 「SPiKE 사이트 호출 안내서」, 판단은 「SPiKE 추천 에이전트·A2A 설계서」.
+
+## 추천 이유 구절
+
+추천 이유에 쓰는 한국어 구절(단계 B-2, 「SPiKE 추천 이유 설명 설계서」 5.2절)은 도메인마다 한 번 만든다. 비용이 들고 (다섯 도메인 약 $13.5),
+결과는 번들 곁 `<학습 폴더>/phrases/`(git 밖)에 생긴다. 구절마다 근거(상품 정보, 후기, 둘 다, 설명 글의 판단)를 첫머리로 밝힌다.
+
+```bash
+python tools/make_phrases.py <도메인> --dry                       # 보낼 요청만 센다
+python tools/make_phrases.py <도메인> --sample 40 --out <폴더>    # 표본: 단가와 review.md
+python tools/make_phrases.py <도메인>                             # 전체 (멈춘 뒤 다시 실행하면 같은 배치를 기다린다)
+```
 
 ## 명세 (`specs/`)
 
