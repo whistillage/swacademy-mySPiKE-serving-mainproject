@@ -44,7 +44,7 @@ The interior site (9-9):
                                         left out, n up to MAX_RAW_N, a list only (the site's "리뷰어로 체험하기")
     similar_users                       the users whose trained vectors are nearest (cosine), the user left out
 
-Score reasons (stage B-4, 「SPiKE 추천 이유 설명 설계서」 6.1): with explain "card" (or "detail") recommend and score_items
+Score reasons (stage B-4): with explain "card" (or "detail") recommend and score_items
 add each item's reason, reason_kind and reason_rule (and "detail", the numbers behind it) and the list's
 reason_summary (reasons.py). Only purpose recommend. score_items gives every candidate in the bundle its reason (null
 for one outside it); its summary is over the best list_length candidates. A domain whose reasons did not load (no

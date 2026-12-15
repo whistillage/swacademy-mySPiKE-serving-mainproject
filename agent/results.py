@@ -4,7 +4,7 @@ The answer's data is copied by code from the message's last successful recommend
 Claude, so item IDs and names are the harness's. Claude reads a short form: ranks, names, IDs and each item's reason,
 no scores (they only order the items) and no rule names.
 
-The score reasons (stage B-5, 「SPiKE 추천 이유 설명 설계서」 6.2, 6.3): the harness's reason and reason_kind of each item
+The score reasons (stage B-5): the harness's reason and reason_kind of each item
 and the list's reason_summary are copied into the same data part (null when the domain has none). The site puts them
 on its cards by code; Claude's text only talks about one or two of them (the prompt).
 

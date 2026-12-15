@@ -1,6 +1,6 @@
 {
   "version": "1",
-  "source": "추천_후처리_요구사항_comics.xlsx (회신) + 규칙 4는 12-12 결정 (하네스 설계서 6.6절)",
+  "source": "추천_후처리_요구사항_comics.xlsx (회신) + 규칙 4는 12-12 결정",
   "list_length": 20,
   "exclude_purchased": true,
   "rules": [

@@ -1,7 +1,7 @@
 # mySPiKE-serving
 
 SPiKE 기반 다중 도메인 추천 시스템 (서빙 파트). 학습된 벡터로 추천 목록을 만들고, 도메인별 후처리 명세를 적용해 MCP(페이지 추천)와 A2A 추천 에이전트(챗봇)로 제공한다.
-모델 학습과 서빙 묶음 만들기는 알고리즘 파트 저장소 [swacademy-mySPiKE-mainproject](https://github.com/whistillage/swacademy-mySPiKE-mainproject)에서 한다. 설계는 `docs/`의 설계서들을 따른다 (아래 「문서」). 시연 실행 묶음은 [swacademy-mySPiKE-demo-mainproject](https://github.com/whistillage/swacademy-mySPiKE-demo-mainproject)에 있다.
+모델 학습과 서빙 묶음 만들기는 알고리즘 파트 저장소 [swacademy-mySPiKE-mainproject](https://github.com/whistillage/swacademy-mySPiKE-mainproject)에서 한다. 시연 실행 묶음은 [swacademy-mySPiKE-demo-mainproject](https://github.com/whistillage/swacademy-mySPiKE-demo-mainproject)에 있다.
 
 지금 올리는 도메인은 다섯이다: `comics`, `interior_dining`, `interior_room`, `supplement`, `wine` (`configs/serve.json`).
 
@@ -38,8 +38,7 @@ mySPiKE-serving/
 ├── specs/               one spec per domain (_example.json: the request form's example rules on interior dining)
 ├── attributes/          one rule-only attribute file per domain, interior row order files
 ├── reasons/             one score reasons template per domain: sentence ends, verbs, wording per relation
-├── tests/               pytest (fake_bundle.py: a tiny bundle for the tests)
-└── docs/                design documents (PDF)
+└── tests/               pytest (fake_bundle.py: a tiny bundle for the tests)
 ```
 
 ## 환경
@@ -54,7 +53,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && .venv/bin/
 
 ## 서빙 묶음
 
-mySPiKE의 `tools/export_embeddings.py`가 학습 하나에서 만드는 `<학습 폴더>/export/` 폴더다 (`formatVersion` 2). 벡터, ID, 사용자별 산 상품, 데이터 명세서 형식의 속성 파일, 확인용 `sample_scores.csv`, 이들의 해시를 적은 `manifest.json`이 들어 있다 (하네스 설계서 2.1절). 두 저장소는 `~/Github_Projects/` 아래에 나란히 둔다고 본다.
+mySPiKE의 `tools/export_embeddings.py`가 학습 하나에서 만드는 `<학습 폴더>/export/` 폴더다 (`formatVersion` 2). 벡터, ID, 사용자별 산 상품, 학습 데이터와 같은 형식의 속성 파일, 확인용 `sample_scores.csv`, 이들의 해시를 적은 `manifest.json`이 들어 있다. 두 저장소는 `~/Github_Projects/` 아래에 나란히 둔다고 본다.
 
 ## 사용
 
@@ -70,7 +69,7 @@ python recommend.py <묶음 폴더> [user_id] [--spec ...] [--attributes ...] [-
 #                     --viewing ID (보고 있는 상품), --vector 수,수,... --vector-model 버전 (사진 벡터)
 #   --input 이름=값,값 (사용자 입력값, 여러 번), --rows (줄 모드, --row-order 파일), --photo-spread 수
 #   --candidates ID,ID,... : 추천 목록 대신 이 후보들의 점수 (MCP 도구 score_items)
-#   -n: 1 ~ 100. --json: MCP 도구의 응답에서 domain만 뺀 모양 (MCP 서버 설계서 3.3절, 3.4절)
+#   -n: 1 ~ 100. --json: MCP 도구의 응답에서 domain만 뺀 모양
 #   종료 코드: 0 완료 / 2 요청·명세 오류 (데이터에 없는 사용자, 범위 밖 n, 명세의 틀린 곳 등) / 3 묶음 오류 (확인 실패)
 
 # 명세만 검사 (명세를 고친 뒤, 서버를 다시 켜기 전에)
@@ -80,7 +79,7 @@ python check_spec.py specs/<domain>.json --bundle <묶음 폴더> [--attributes 
 
 ## 규칙 전용 속성 파일 (`attributes/`)
 
-규칙에만 쓰고 학습에는 쓰지 않는 상품 속성이다 (예: 와인의 주 품종, 영양제의 알레르기 성분, interior의 서비스 카테고리와 짝 카테고리). 칸은 묶음의 `kg.csv`와 같은 다섯 칸 (`head_type,head,relation,tail_type,tail`)이고, 상품→값과 값→값 관계를 담는다 (하네스 설계서 5장). `tools/build_attributes.py`가 도메인마다의 원본 자료에서 만든다. 같은 원본으로 다시 만들면 같은 파일이 나온다.
+규칙에만 쓰고 학습에는 쓰지 않는 상품 속성이다 (예: 와인의 주 품종, 영양제의 알레르기 성분, interior의 서비스 카테고리와 짝 카테고리). 칸은 묶음의 `kg.csv`와 같은 다섯 칸 (`head_type,head,relation,tail_type,tail`)이고, 상품→값과 값→값 관계를 담는다. `tools/build_attributes.py`가 도메인마다의 원본 자료에서 만든다. 같은 원본으로 다시 만들면 같은 파일이 나온다.
 
 ```bash
 python tools/build_attributes.py <domain> --bundle <묶음 폴더> -o attributes/<domain>.csv [원본 자료 옵션]
@@ -104,13 +103,13 @@ python mcp_server.py --transport http [--host 0.0.0.0 --allow-host host.docker.i
 
 | 도구 | 입력 | 돌려주는 것 |
 |---|---|---|
-| `recommend` | `domain` (필수). 기준: `user_id`, `user_items` (500개까지, `user_item_weights`), `viewing_item`, `query_vector` + `vector_model`. `inputs` (사용자 입력값), `n` (1 ~ 100, `raw`는 300), `layout` (`list` / `rows`), `purpose` (`recommend` / `similar` / `raw`), `explain` (아래) | 추천 목록 또는 줄마다의 목록 (MCP 서버 설계서 3.3절). 상품마다 규칙 뒤 점수, 모델 점수, 적용된 규칙. 쓴 기준, 알림, 데이터·모델·명세·속성 파일 버전 |
+| `recommend` | `domain` (필수). 기준: `user_id`, `user_items` (500개까지, `user_item_weights`), `viewing_item`, `query_vector` + `vector_model`. `inputs` (사용자 입력값), `n` (1 ~ 100, `raw`는 300), `layout` (`list` / `rows`), `purpose` (`recommend` / `similar` / `raw`), `explain` (아래) | 추천 목록 또는 줄마다의 목록. 상품마다 규칙 뒤 점수, 모델 점수, 적용된 규칙. 쓴 기준, 알림, 데이터·모델·명세·속성 파일 버전 |
 | `score_items` | `domain`, 기준 (`recommend`와 같음), `candidates` (1 ~ 1,000개), `purpose`, `explain` | 후보마다 모델 점수와 후보 안의 0 ~ 1 점수 (규칙은 적용하지 않음, 3.4절) |
-| `similar_users` | `domain`, `user_id`, `n` (1 ~ 100) | 취향이 가까운 학습 사용자 (MCP 서버 설계서 3.6절) |
+| `similar_users` | `domain`, `user_id`, `n` (1 ~ 100) | 취향이 가까운 학습 사용자 |
 | `list_domains` | 없음 | 올라와 있는 도메인과 데이터, 모델, 명세·속성 파일 버전, 사용자·상품 수, 기본 목록 길이, 줄 모드, 받을 수 있는 입력값, 벡터 길이 (3.5절) |
 
 - 응답은 구조화된 결과다. 도구마다 출력 형식(스키마)을 알리고, 같은 내용을 JSON 글자로도 보낸다.
-- 오류는 한국어 메시지의 도구 오류다 (모르는 도메인, 데이터에 없는 사용자, 범위 밖 n, 너무 많은 입력 등, MCP 서버 설계서 4장). 묶음에 없는 상품, 모르는 입력값은 오류가 아니라 빼고 `warnings`에 적는다.
+- 오류는 한국어 메시지의 도구 오류다 (모르는 도메인, 데이터에 없는 사용자, 범위 밖 n, 너무 많은 입력 등). 묶음에 없는 상품, 모르는 입력값은 오류가 아니라 빼고 `warnings`에 적는다.
 - 명세를 보여 주거나 바꾸는 도구는 없다. 명세, 속성 파일, 묶음을 바꾸면 서버를 다시 켠다.
 
 **설정 (`configs/serve.json`)**: 도메인 이름 → 아래 키. 도메인 이름은 클라이언트가 부르는 이름이고 데이터 버전과 떼어 둔다 (데이터 이름에서 버전을 뺀 것, 예: `interior_dining`).
@@ -146,12 +145,12 @@ python a2a_server.py [--host 0.0.0.0] [--port 9302] [--mcp-url http://127.0.0.1:
 python tools/dialogue_test.py -h                        # 실제 Claude 대화 시험 (비용이 든다)
 ```
 
-에이전트 카드는 `http://<호스트>:9302/.well-known/agent-card.json`. 요청·응답은 「SPiKE 사이트 호출 안내서」, 판단은 「SPiKE 추천 에이전트·A2A 설계서」.
+에이전트 카드는 `http://<호스트>:9302/.well-known/agent-card.json`.
 
 ## 추천 이유
 
-`recommend`, `score_items`에 `explain`을 주면 추천 이유가 붙는다 (단계 B-4, 「SPiKE 추천 이유 설명 설계서」 6.1절). 추천
-에이전트와 숫자 상세 화면이 쓰는 입력이라 사이트 호출 안내서에는 없다. `purpose` `recommend`에서만 쓴다.
+`recommend`, `score_items`에 `explain`을 주면 추천 이유가 붙는다 (단계 B-4). 추천
+에이전트와 숫자 상세 화면이 쓰는 입력이다. `purpose` `recommend`에서만 쓴다.
 
 - `card`: 상품마다 `reason` (이유 문장), `reason_kind` (`pair` 좋아한 상품과 같은 속성 / `one`, `two` 가까운 좋아한 상품 /
   `context` 요청 맥락만), `reason_rule` (제 문장을 앞에 붙인 규칙), 목록에 `reason_summary` (한 줄 요약, 없으면 null).
@@ -163,7 +162,7 @@ python tools/dialogue_test.py -h                        # 실제 Claude 대화 �
 
 ### 한국어 구절
 
-추천 이유에 쓰는 한국어 구절(단계 B-2, 「SPiKE 추천 이유 설명 설계서」 5.2절)은 도메인마다 한 번 만든다. 비용이 들고 (다섯 도메인 약 $13.5),
+추천 이유에 쓰는 한국어 구절(단계 B-2)은 도메인마다 한 번 만든다. 비용이 들고 (다섯 도메인 약 $13.5),
 결과는 번들 곁 `<학습 폴더>/phrases/`(git 밖)에 생긴다. 구절마다 근거(상품 정보, 후기, 둘 다, 설명 글의 판단)를 첫머리로 밝힌다.
 
 ```bash
@@ -174,7 +173,7 @@ python tools/make_phrases.py <도메인>                             # 전체 (�
 
 ## 명세 (`specs/`)
 
-도메인마다 JSON 파일 하나다 (`<domain>.json`). 형식, 키의 뜻, 요청서 엑셀 양식과의 대응은 하네스 설계서 6장에, 다섯 도메인 명세의 규칙은 6.6절에 있다. `specs/_example.json`은 요청서의 작성 예시를 interior dining의 관계에 맞춘 예시이고, 도메인팀의 회신이 아니다.
+도메인마다 JSON 파일 하나다 (`<domain>.json`). `specs/_example.json`은 요청서의 작성 예시를 interior dining의 관계에 맞춘 예시이고, 도메인팀의 회신이 아니다.
 
 | 동작 (`action`) | 뜻 | 추가 키 |
 |---|---|---|
@@ -192,18 +191,7 @@ python tools/make_phrases.py <도메인>                             # 전체 (�
 | `request` ⑥ | 요청의 사용자 입력값 (`input`, 선택 `map`) |
 
 - 정도 (`level`)는 다섯 단계다: `tiebreak` 0.01, `weak` 0.1, `medium` 0.25, `strong` 0.5, `very_strong` 1.2. 올리거나 내리는 양 = 배수 × 그 도메인의 점수 폭이다. 명세의 `levels`로 배수를 바꿀 수 있고 (room은 `strong` 1.5, `very_strong` 3.6), 순서는 지켜야 한다.
-- 규칙 옵션: `if_missing` (값이 없는 상품을 둘지 `skip` / 뺄지 `exclude`), `scale` (투톤 비율만큼), `except` (산 값·요청 값은 빼지 않음), `fill` (목록 채우기 단계), `except_ratio` (미룬 상품을 점수 비율로 다시 비교), `query_scale` (사진 요청에서의 배수), `skip_items` (이 값의 상품에는 걸지 않음). 자세한 뜻은 하네스 설계서 4.2절.
+- 규칙 옵션: `if_missing` (값이 없는 상품을 둘지 `skip` / 뺄지 `exclude`), `scale` (투톤 비율만큼), `except` (산 값·요청 값은 빼지 않음), `fill` (목록 채우기 단계), `except_ratio` (미룬 상품을 점수 비율로 다시 비교), `query_scale` (사진 요청에서의 배수), `skip_items` (이 값의 상품에는 걸지 않음).
 - 요청에 없는 입력을 쓰는 규칙은 건너뛴다. 남기기(`keep`)인데 기준에 그 관계의 값이 하나도 없으면, 그 요청에는 그 규칙을 적용하지 않는다.
 - 줄 모드는 명세의 `rows` (`relation`, `size`, 선택 `max_rows`)가 있는 도메인만 쓸 수 있다 (지금은 interior 두 도메인).
 - 명세의 값은 그 도메인의 묶음이나 속성 파일에 있는 값이어야 한다. 바꾼 뒤에는 `check_spec.py`로 검사하고 서버를 다시 켠다.
-
-## 문서 (`docs/`)
-
-| 문서 | 내용 |
-|---|---|
-| SPiKE_추천_서빙_설계서 | Step 8, 9 전체 설계: 층 구성, 저장소와 사이트 fork, 요청 흐름, 도메인별 현황, 사이트 연결, 단계 계획과 커밋 |
-| SPiKE_하네스_설계서 | 서빙 묶음, 추천 계산, 규칙, 규칙 전용 속성, 명세와 다섯 도메인 명세, 테스트, 사이트 규칙과의 차이 |
-| SPiKE_MCP_서버_설계서 | 서버 설정, 도구 넷의 입력과 실제 응답, 추천 이유 `explain`, 오류, stdio·HTTP 연결, 접근 키 |
-| SPiKE_추천_에이전트_A2A_설계서 | 에이전트의 필수 기능, A2A 규약(추천 이유 칸 포함), 판단(Claude, 되묻기, 결과 검사, 고장), 대화 시험 결과, HITL 명세 변경 (단계 C) |
-| SPiKE_사이트_호출_안내서 | 도메인 사이트가 부르는 법: 주소와 키, MCP 순서, A2A 메시지, 되묻기, 도메인별 입력, 대체 목록, 문제 해결 |
-| SPiKE_추천_이유_설명_설계서 | 단계 B: 챗봇 카드의 추천 이유. SPiKE의 설명 가능성과 추천 이유의 관계 (발표용), 측정 결과, 결정, 점수의 몫 나누기, 근거 고르기, 틀 문장과 한국어 구절, MCP·A2A, 사이트별 카드, 숫자 상세 화면, 시험 결과, 커밋 |

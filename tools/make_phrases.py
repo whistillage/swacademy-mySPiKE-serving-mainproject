@@ -1,4 +1,4 @@
-"""Make the Korean phrases the score reasons quote (stage B-2, 「SPiKE 추천 이유 설명 설계서」 5.2), with Claude Haiku
+"""Make the Korean phrases the score reasons quote (stage B-2), with Claude Haiku
 5.5 over the Message Batches API.
 
     python tools/make_phrases.py <domain>                            -> <run>/phrases/ (next to the bundle's export/)

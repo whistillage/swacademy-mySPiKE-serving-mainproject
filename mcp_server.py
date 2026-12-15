@@ -13,7 +13,7 @@ Four tools (MCP server design chapter 3): recommend (a list, or rows), score_ite
 no rules), similar_users (9-9: the nearest training users) and list_domains. No tool shows or changes a spec. stdout
 carries the MCP messages, so every log line goes to stderr.
 
-recommend and score_items take explain (stage B-4, 「SPiKE 추천 이유 설명 설계서」 6.1): the score reasons, for our
+recommend and score_items take explain (stage B-4): the score reasons, for our
 agent (it fills the input itself; its Claude does not see it) and the numeric detail screen. It is not in the sites'
 call guide, but no key is kept from it: the agent calls with the site's key. The reason fields are in an answer only
 when explain is given.

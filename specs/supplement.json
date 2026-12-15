@@ -1,6 +1,6 @@
 {
   "version": "2",
-  "source": "추천_후처리_요구사항_supplement.xlsx (회신) + supplement팀 답과 12-12 결정 (하네스 설계서 6.6절). v2 (9-8): 주성분·성분은 사이트 방식(지식 그래프 + 되살린 비타민 C·D, 마그네슘, 아연, 규칙 전용 main_ingredient·ingredient·ingredient_complements), 임신·수유 주의 성분 내리기 (사이트 규칙), 목표 성분 올리기를 아주 강하게 (강하게는 목록을 거의 바꾸지 못함: 목표 성분 상품 1.2 → 2.4/10)",
+  "source": "추천_후처리_요구사항_supplement.xlsx (회신) + supplement팀 답과 12-12 결정. v2 (9-8): 주성분·성분은 사이트 방식(지식 그래프 + 되살린 비타민 C·D, 마그네슘, 아연, 규칙 전용 main_ingredient·ingredient·ingredient_complements), 임신·수유 주의 성분 내리기 (사이트 규칙), 목표 성분 올리기를 아주 강하게 (강하게는 목록을 거의 바꾸지 못함: 목표 성분 상품 1.2 → 2.4/10)",
   "list_length": 10,
   "exclude_purchased": true,
   "rules": [

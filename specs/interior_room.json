@@ -1,6 +1,6 @@
 {
   "version": "1",
-  "source": "추천_후처리_요구사항_interior_room_v4b.xlsx (회신) + interior팀 답과 12-12 결정 (하네스 설계서 6.6절). 천 소품 목록은 초안 (팀 확인 전). 숨은 상품 제한은 점수 비율 예외 없이 (8-7-6 결정). levels: room 기타 4에 따라 strong만 3배 (8-7-6 결정)",
+  "source": "추천_후처리_요구사항_interior_room_v4b.xlsx (회신) + interior팀 답과 12-12 결정. 천 소품 목록은 초안 (팀 확인 전). 숨은 상품 제한은 점수 비율 예외 없이 (8-7-6 결정). levels: room 기타 4에 따라 strong만 3배 (8-7-6 결정)",
   "list_length": 10,
   "exclude_purchased": true,
   "rows": {

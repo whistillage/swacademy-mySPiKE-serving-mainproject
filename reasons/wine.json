@@ -1,5 +1,5 @@
 {
-  "note": "카드 이유의 틀 (「SPiKE 추천 이유 설명 설계서」 5.1). kind = 문장 끝, verbs = 기준마다 좋아한·고른 상품 앞의 말, relations = 관계마다 속성 값을 넣는 말 ({value} = 한국어 이름, 끝에 띄어쓰기), skip_values = 이유로 쓰지 않는 값, value_overrides = 속성 이름을 손으로 고친 것, summary_overrides = 목록 요약에 쓰는 관계 말을 손으로 고친 것",
+  "note": "카드 이유의 틀. kind = 문장 끝, verbs = 기준마다 좋아한·고른 상품 앞의 말, relations = 관계마다 속성 값을 넣는 말 ({value} = 한국어 이름, 끝에 띄어쓰기), skip_values = 이유로 쓰지 않는 값, value_overrides = 속성 이름을 손으로 고친 것, summary_overrides = 목록 요약에 쓰는 관계 말을 손으로 고친 것",
   "kind": "와인이에요",
   "verbs": {
     "user_id": "좋게 평가하신",

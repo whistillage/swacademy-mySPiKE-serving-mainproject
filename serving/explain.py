@@ -1,4 +1,4 @@
-"""Score reasons: the exact split of a score into parts (stage B-3, 「SPiKE 추천 이유 설명 설계서」 2.1, 4.1, 4.2).
+"""Score reasons: the exact split of a score into parts (stage B-3).
 
 A bundle's explain/ folder (mySPiKE tools/export_explain.py, next to export/) holds the parts its final vectors are
 made of, with the model's attention weights and length factors fixed (constants of the trained model per node):

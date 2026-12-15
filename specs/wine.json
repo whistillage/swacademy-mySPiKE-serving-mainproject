@@ -1,6 +1,6 @@
 {
   "version": "1",
-  "source": "추천_후처리_요구사항_wine.xlsx (회신) (하네스 설계서 6.6절)",
+  "source": "추천_후처리_요구사항_wine.xlsx (회신)",
   "list_length": 5,
   "exclude_purchased": true,
   "reason_weights": {"wn:madeFromGrape": 1.5, "wn:producedInRegion": 1.5, "wn:hasStyle": 1.5, "wn:hasAcidity": 0.5,

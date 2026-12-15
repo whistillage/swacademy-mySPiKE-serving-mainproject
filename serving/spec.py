@@ -12,7 +12,7 @@ rows (optional) allows the rows layout (4.8): {"relation": an item -> value rela
 Options of a rule (6.2): link (⑤: relation, from, mode, direction), input and map (⑥, ⑤ from request, except
 request), scale, query_scale and skip_items (boost, penalize), except (compare_to fixed), fill and except_ratio
 (limit).
-Score reasons (stage B-3, 「SPiKE 추천 이유 설명 설계서」 4.3, 5.1): reason_weights (optional, top level) = relation ->
+Score reasons (stage B-3): reason_weights (optional, top level) = relation ->
 a number > 0 that multiplies the relation's weight when a reason is picked (the order only, never the shares); a
 boost, keep or front rule may have reason, the sentence a card shows for the items it placed (at most MAX_REASON
 characters).

@@ -1,4 +1,4 @@
-"""Score reasons: picking them and putting them into words (stage B-3, 「SPiKE 추천 이유 설명 설계서」 4.3, 4.4, 5.1, 5.3).
+"""Score reasons: picking them and putting them into words (stage B-3).
 
 For each recommended item the score is split exactly (explain.py) and one reason is picked, in this order; a kind
 whose share of the score is below its threshold gives way to the next (user decision 12-14, the strict set):

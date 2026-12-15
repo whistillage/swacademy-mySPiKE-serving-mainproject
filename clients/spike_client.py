@@ -1,4 +1,4 @@
-"""SPiKE 서버를 부르는 사이트용 클라이언트 (파이썬 표준 라이브러리만). 「SPiKE 사이트 호출 안내서」 2장, 3장.
+"""SPiKE 서버를 부르는 사이트용 클라이언트 (파이썬 표준 라이브러리만).
 
 원본은 mySPiKE-serving/clients/spike_client.py 하나이고, 진짜 MCP·A2A 서버로 테스트한다 (tests/test_spike_client.py).
 파이썬 사이트(comics, wine, supplement, 숫자 상세 화면)에는 이 파일을 고치지 않고 그대로 복사한다:
